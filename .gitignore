@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+*.log
+
+# Local runtime state (only used when running outside Herdr)
+.hester-mindr/

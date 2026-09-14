@@ -1,0 +1,15 @@
+id = "hester-mindr"
+name = "Hester Mindr"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Terminal task board that runs each task in its own Git worktree and Herdr workspace."
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["bun", "install"]
+
+[[panes]]
+id = "board"
+title = "Hester Mindr"
+placement = "overlay"
+command = ["bun", "run", "src/index.ts"]

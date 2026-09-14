@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test"
+import type { Task } from "../src/domain/task.ts"
+import {
+  buildAgentName,
+  buildBranchName,
+  buildTaskPrompt,
+  buildWorktreePath,
+  slugify,
+} from "../src/app/prompt-builder.ts"
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: "TASK-004",
+    title: "Fix vehicle timezone",
+    description: "Availability calculations currently use UTC.",
+    status: "todo",
+    createdAt: "2024-01-01T00:00:00.000Z",
+    updatedAt: "2024-01-01T00:00:00.000Z",
+    ...overrides,
+  }
+}
+
+describe("slugify", () => {
+  test("lowercases and hyphenates words", () => {
+    expect(slugify("Fix Vehicle Timezone")).toBe("fix-vehicle-timezone")
+  })
+
+  test("strips punctuation and collapses separators", () => {
+    expect(slugify("Fix: vehicle, availability!")).toBe("fix-vehicle-availability")
+    expect(slugify("  multiple   spaces  ")).toBe("multiple-spaces")
+  })
+
+  test("normalizes unicode", () => {
+    expect(slugify("Fix café straightaway")).toBe("fix-cafe-straightaway")
+    expect(slugify("Café")).toBe("cafe")
+  })
+
+  test("falls back to task for empty or non-alphanumeric input", () => {
+    expect(slugify("")).toBe("task")
+    expect(slugify("   ")).toBe("task")
+    expect(slugify("...")).toBe("task")
+    expect(slugify("🎉🚀")).toBe("task")
+  })
+
+  test("truncates to the requested length without trailing hyphens", () => {
+    expect(slugify("a".repeat(60))).toBe("a".repeat(48))
+    expect(slugify("a".repeat(60), 10)).toBe("a".repeat(10))
+    const long = slugify(`${"a".repeat(47)}-bbb`, 48)
+    expect(long.length).toBeLessThanOrEqual(48)
+    expect(long.endsWith("-")).toBe(false)
+  })
+})
+
+describe("branch and worktree names", () => {
+  test("builds agent/<id>-<slug> branch names", () => {
+    expect(buildBranchName(makeTask())).toBe("agent/task-004-fix-vehicle-timezone")
+  })
+
+  test("builds sanitized worktree paths under the configured directory", () => {
+    const task = makeTask({ id: "TASK-007", title: "Fix café: paths/& worktrees!" })
+    expect(buildWorktreePath("/tmp/wt", task)).toBe(
+      "/tmp/wt/task-007-fix-cafe-paths-worktrees",
+    )
+  })
+
+  test("does not allow path traversal in worktree paths", () => {
+    const task = makeTask({ id: "TASK-008", title: "../../etc/passwd" })
+    const path = buildWorktreePath("/tmp/wt", task)
+    expect(path).toBe("/tmp/wt/task-008-etc-passwd")
+    expect(path).not.toContain("..")
+  })
+
+  test("avoids double separators for trailing slash directories", () => {
+    expect(buildWorktreePath("/tmp/wt/", makeTask())).toBe(
+      "/tmp/wt/task-004-fix-vehicle-timezone",
+    )
+  })
+})
+
+describe("buildAgentName", () => {
+  test("matches the Herdr agent name pattern", () => {
+    const task = makeTask()
+    for (const suffix of ["000001", "ABC-123!!!", "", "deadbeef"]) {
+      expect(buildAgentName(task, suffix)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+    }
+  })
+
+  test("truncates names to 32 characters", () => {
+    const name = buildAgentName(
+      makeTask({ id: "TASK-1234567890123456789012345" }),
+      "suffix123",
+    )
+    expect(name.length).toBeLessThanOrEqual(32)
+    expect(name).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+  })
+})
+
+describe("buildTaskPrompt", () => {
+  test("includes id, title, description and working rules", () => {
+    const prompt = buildTaskPrompt(makeTask())
+    expect(prompt).toContain("You are working on TASK-004.")
+    expect(prompt).toContain("Fix vehicle timezone")
+    expect(prompt).toContain("Availability calculations currently use UTC.")
+    expect(prompt).toContain("Working rules:")
+    expect(prompt).toContain("- Work only inside this task's workspace.")
+    expect(prompt).toContain("- Do not perform destructive Git operations.")
+  })
+})
