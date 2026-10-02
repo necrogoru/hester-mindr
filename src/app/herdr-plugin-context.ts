@@ -9,7 +9,12 @@ function absoluteString(value: unknown): string | undefined {
   return isAbsolute(value) ? value : undefined
 }
 
-export function resolvePluginRepositoryContext(rawContext: string | undefined): string | undefined {
+export function resolvePluginRepositoryContext(
+  rawContext: string | undefined,
+  invocationDirectoryOverride?: string,
+): string | undefined {
+  const override = absoluteString(invocationDirectoryOverride)
+  if (override !== undefined) return override
   if (rawContext === undefined || rawContext.trim() === "") return undefined
   let parsed: unknown
   try {

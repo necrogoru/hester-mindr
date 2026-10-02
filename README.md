@@ -53,8 +53,11 @@ a repository path. From the dashboard, `n` always opens the project picker and n
 repository where the dashboard was opened. You can also open the dashboard pane directly:
 
 ```sh
-herdr plugin pane open --plugin hester-mindr --entrypoint board
+herdr plugin pane open --plugin hester-mindr --entrypoint board --cwd /path/to/hester-mindr
 ```
+
+The `--cwd` value must point to the linked plugin checkout so the pane can resolve its entrypoint.
+Use the dashboard action above to open it from any repository.
 
 ## Run standalone
 

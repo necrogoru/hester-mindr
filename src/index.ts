@@ -53,7 +53,10 @@ async function main(): Promise<void> {
   const git = new BunGitClient()
   const inHerdr = process.env.HERDR_ENV === "1"
   const invocationDirectory = inHerdr
-    ? resolvePluginRepositoryContext(process.env.HERDR_PLUGIN_CONTEXT_JSON)
+    ? resolvePluginRepositoryContext(
+      process.env.HERDR_PLUGIN_CONTEXT_JSON,
+      process.env.HESTER_MINDR_INVOCATION_DIRECTORY,
+    )
     : process.cwd()
   const resolution = invocationDirectory === undefined
     ? { repository: loadedConfig.repository, source: "config" as const }

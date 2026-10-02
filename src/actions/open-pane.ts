@@ -5,6 +5,7 @@ export type PluginPaneEntrypoint = "board" | "new-task"
 export function buildPluginPaneOpenArgs(
   entrypoint: PluginPaneEntrypoint,
   rawContext: string | undefined,
+  pluginRoot: string,
 ): string[] {
   const args = [
     "plugin",
@@ -15,9 +16,13 @@ export function buildPluginPaneOpenArgs(
     "--entrypoint",
     entrypoint,
     "--focus",
+    "--cwd",
+    pluginRoot,
   ]
-  const cwd = resolvePluginRepositoryContext(rawContext)
-  if (cwd !== undefined) args.push("--cwd", cwd)
+  const invocationDirectory = resolvePluginRepositoryContext(rawContext)
+  if (invocationDirectory !== undefined) {
+    args.push("--env", `HESTER_MINDR_INVOCATION_DIRECTORY=${invocationDirectory}`)
+  }
   return args
 }
 
@@ -30,9 +35,13 @@ async function run(): Promise<void> {
   }
 
   const herdrBin = process.env.HERDR_BIN_PATH ?? "herdr"
+  const pluginRoot = process.env.HERDR_PLUGIN_ROOT ?? process.cwd()
   try {
     const proc = Bun.spawn(
-      [herdrBin, ...buildPluginPaneOpenArgs(value, process.env.HERDR_PLUGIN_CONTEXT_JSON)],
+      [
+        herdrBin,
+        ...buildPluginPaneOpenArgs(value, process.env.HERDR_PLUGIN_CONTEXT_JSON, pluginRoot),
+      ],
       { stdout: "pipe", stderr: "pipe" },
     )
     const [stdout, stderr, exitCode] = await Promise.all([

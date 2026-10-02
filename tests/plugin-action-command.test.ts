@@ -32,10 +32,10 @@ afterEach(() => {
 })
 
 describe("buildPluginPaneOpenArgs", () => {
-  test("opens the New Task pane in the invoking repository directory", () => {
+  test("runs the New Task pane from the plugin root and preserves invocation context", () => {
     expect(buildPluginPaneOpenArgs("new-task", JSON.stringify({
       focused_pane_cwd: "/projects/shop",
-    }))).toEqual([
+    }), "/plugins/hester-mindr")).toEqual([
       "plugin",
       "pane",
       "open",
@@ -45,12 +45,14 @@ describe("buildPluginPaneOpenArgs", () => {
       "new-task",
       "--focus",
       "--cwd",
-      "/projects/shop",
+      "/plugins/hester-mindr",
+      "--env",
+      "HESTER_MINDR_INVOCATION_DIRECTORY=/projects/shop",
     ])
   })
 
-  test("opens the dashboard without inventing a repository context", () => {
-    expect(buildPluginPaneOpenArgs("board", undefined)).toEqual([
+  test("runs the global dashboard from the plugin root without a fabricated context", () => {
+    expect(buildPluginPaneOpenArgs("board", undefined, "/plugins/hester-mindr")).toEqual([
       "plugin",
       "pane",
       "open",
@@ -59,6 +61,8 @@ describe("buildPluginPaneOpenArgs", () => {
       "--entrypoint",
       "board",
       "--focus",
+      "--cwd",
+      "/plugins/hester-mindr",
     ])
   })
 
@@ -69,6 +73,7 @@ describe("buildPluginPaneOpenArgs", () => {
         env: {
           ...process.env,
           HERDR_BIN_PATH: herdrBin,
+          HERDR_PLUGIN_ROOT: "/plugins/hester-mindr",
           HERDR_PLUGIN_CONTEXT_JSON: JSON.stringify({ focused_pane_cwd: "/projects/shop" }),
         },
         stdout: "pipe",
@@ -93,7 +98,9 @@ describe("buildPluginPaneOpenArgs", () => {
       "new-task",
       "--focus",
       "--cwd",
-      "/projects/shop",
+      "/plugins/hester-mindr",
+      "--env",
+      "HESTER_MINDR_INVOCATION_DIRECTORY=/projects/shop",
     ])
   })
 })

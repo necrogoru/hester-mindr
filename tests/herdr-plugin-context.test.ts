@@ -9,6 +9,20 @@ describe("resolvePluginRepositoryContext", () => {
     }))).toBe("/projects/shop/packages/app")
   })
 
+  test("prefers the invocation directory passed separately from the plugin pane cwd", () => {
+    expect(resolvePluginRepositoryContext(
+      JSON.stringify({ focused_pane_cwd: "/plugins/hester-mindr" }),
+      "/projects/shop",
+    )).toBe("/projects/shop")
+  })
+
+  test("ignores a relative invocation-directory override", () => {
+    expect(resolvePluginRepositoryContext(
+      JSON.stringify({ focused_pane_cwd: "/projects/shop" }),
+      "relative/path",
+    )).toBe("/projects/shop")
+  })
+
   test("falls back to workspace or worktree checkout context", () => {
     expect(resolvePluginRepositoryContext(JSON.stringify({ workspace_cwd: "/projects/api" })))
       .toBe("/projects/api")
