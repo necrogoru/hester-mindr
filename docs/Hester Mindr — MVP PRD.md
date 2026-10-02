@@ -16,7 +16,7 @@ This ensures that agents never share a working directory and can work independen
 
 Allow a developer to go from:
 
-**Task → isolated workspace → running OpenCode agent**
+**Task → isolated workspace → running Claude Code agent**
 
 with a single action from a terminal UI.
 
@@ -62,11 +62,7 @@ A task can eventually have multiple executions, although the MVP only needs one 
 
 The AI coding agent performing the execution.
 
-The MVP supports:
-
-**OpenCode only.**
-
-The internal architecture must nevertheless use an agent abstraction so Codex, Claude Code, or other Herdr-supported agents can be added later.
+The MVP launches **Claude Code** for new task executions. Agent behavior remains behind an adapter so other Herdr-supported kinds can be supported later.
 
 ### Workspace
 
@@ -80,27 +76,32 @@ An isolated Git worktree created for the execution.
 
 Agents MUST NOT operate directly on the user's primary repository working tree.
 
+### Project
+
+A registered local Git repository identified by its canonical root path. Project records live in the
+global Hester Mindr data directory; repository checkouts remain at their existing paths.
+
 ## 5. User Experience
 
 The primary interface is an OpenTUI terminal application opened through a Herdr plugin pane.
+
+The dashboard shows tasks from all registered projects, grouped by repository.
 
 Example:
 
 ```text
 Hester Mindr
 
-TODO
-○ TASK-004  Add vehicle search filters
-○ TASK-005  Improve payment validation
+PROJECT  /Users/user/projects/shop
+○ TASK-004  Add vehicle search filters      Pending
+● TASK-005  Improve payment validation      In Progress  claude  working
+Ⅱ TASK-006  Add tax rules                   On Hold      claude  blocked
 
-RUNNING
-● TASK-002  Implement Stripe webhook       opencode   working
-● TASK-003  Refactor availability service  opencode   blocked
+PROJECT  /Users/user/projects/api
+✓ TASK-001  Add pagination                  Done
+× TASK-002  Remove old endpoint              Cancelled
 
-DONE
-✓ TASK-001  Add pagination                 opencode   done
-
-↑↓ Navigate   Enter Open   a Start   n New   e Edit   q Close
+↑↓ Navigate   Enter Open   n New Task   h Hold   c Cancel   d Delete   D Done   q Close
 ```
 
 The interface should be keyboard-first.
@@ -114,41 +115,49 @@ Users can:
 - create a task
 - provide title and description
 - edit a task
-- delete a task that has never started
+- delete a task that is not running (its execution history, worktrees, and branches are kept)
 - view all tasks
 - mark a task complete
+- place a task on hold or cancel it
+- view tasks grouped by every registered repository
 
 Task statuses:
 
-- `todo`
-- `running`
-- `blocked`
+- `pending`
+- `in_progress`
+- `on_hold`
+- `cancelled`
 - `done`
-- `failed`
 
-### Start Task
+Task lifecycle status is independent of the Herdr agent state. On Hold only changes the task status; the agent continues. Cancelled stops the agent and closes the task workspace before removing its worktree. If stopping cannot be confirmed, resources are retained and cleanup is reported. Dirty worktrees require explicit confirmation before removal; the branch is retained.
 
-For a task without an active execution, the user can select:
+Pressing `v` opens the full task content without focusing an execution workspace. The details view
+supports copying the complete task, description, agent prompt, repository, branch, worktree path,
+and workspace identifier when available.
 
-**Start**
+### Save and Start Task
+
+Saving a new task for a selected project automatically starts its first execution. Pending tasks and
+In Progress tasks with no active execution can also be started or retried from the dashboard.
 
 The system automatically:
 
-1. validates the configured repository
+1. validates the selected project repository and its base branch
 2. creates a dedicated Git branch
 3. creates a Git worktree
 4. creates a new Herdr workspace using the worktree as `cwd`
 5. obtains the workspace/root pane
-6. starts OpenCode in that pane
-7. sends the task instructions to OpenCode
-8. stores the execution metadata
-9. updates the UI
+6. renames the initial tab `harness` and creates a `term` tab at the worktree
+7. starts Claude Code in the harness pane
+8. sends the task instructions to Claude Code
+9. stores the execution metadata
+10. focuses the task workspace and updates the UI
 
 The user should not manually create any of these resources.
 
 ### Agent Status
 
-For active executions, the board displays the state reported by Herdr.
+For executions, the board displays the agent state reported by Herdr separately from task lifecycle status.
 
 Relevant states:
 
@@ -158,13 +167,16 @@ Relevant states:
 - done
 - unknown
 
-The application should prefer Herdr's agent state over maintaining an independent duplicated agent-state machine.
+Agent states do not automatically mark a task Done, On Hold, or Cancelled.
 
 ### Open Workspace
 
-Pressing Enter on a running task focuses its associated Herdr workspace.
-
-This allows the developer to immediately inspect or interact with the agent.
+Pressing Enter focuses an existing task workspace. If the workspace was closed, Hester Mindr
+recreates its tabs from the existing registered worktree. It resumes Claude with continuation
+instructions only for In Progress tasks; it does not start an agent for Pending, On Hold, Done, or
+Cancelled tasks. If an On Hold task's agent is confirmed absent, its execution is recorded as
+Stopped while the task remains On Hold. A missing or unregistered worktree is never recreated
+automatically.
 
 ### Persistence
 
@@ -173,6 +185,8 @@ Tasks and execution metadata survive:
 - closing the task board
 - restarting Herdr
 - restarting the terminal
+
+Projects, tasks, and executions are stored together in the global JSON store at `~/hester-mindr/tasks.json`. This directory stores project records and task data, not repository checkouts. The previous `$HERDR_PLUGIN_STATE_DIR/tasks.json` is imported on first use and left intact.
 
 ## 7. Task Creation
 
@@ -193,6 +207,10 @@ Description
 Availability calculations currently use UTC.
 Use the vehicle's configured timezone and add tests.
 ```
+
+New Task requires an explicit project context. The dedicated host action uses the repository
+containing its invoking directory when available. The dashboard `n` shortcut always asks the user to
+select or register a repository and never reuses the dashboard's launch-time repository.
 
 The MVP does not require:
 
@@ -230,7 +248,8 @@ The exact prompt construction must be centralized and testable.
 
 ## 9. Repository Configuration
 
-The MVP operates against one configured Git repository.
+The board operates across registered projects. New Task uses the Git repository containing its
+invoking working directory when available; otherwise the user selects or registers a repository.
 
 Example configuration:
 
@@ -239,18 +258,31 @@ repository = "/Users/user/projects/my-project"
 base_branch = "main"
 ```
 
-Future versions may support multiple repositories per board.
+`repository` is a fallback used only when the working directory is not inside a Git repository.
+
+Each project record stores its canonical repository path, display name, and base branch. Tasks from
+all projects coexist in one global dashboard and are grouped by canonical repository path. Task
+identifiers are allocated per repository; task and execution identity is `(repository, task ID)`.
+
+Per-execution worktrees are created inside the repository at
+`<repository>/.herdr/worktrees/<task-id>-<slug>-<attempt>` and excluded from Git tracking via
+`.git/info/exclude`. Branches use the matching `agent/<task-id>-<slug>-<attempt>` name.
 
 ## 10. Safety Requirements
 
 The application MUST NOT:
 
-- create an execution inside the main repository working tree
+- create an execution in the primary working tree instead of a dedicated worktree
 - reuse another task's worktree
 - reuse another task's Herdr workspace
 - delete worktrees containing uncommitted changes without explicit confirmation
 - automatically merge branches
 - automatically delete completed branches
+- reuse a failed execution's worktree or branch for a retry
+- stop an agent merely because its task is On Hold
+- delete a cancelled task's worktree before confirming its agent has stopped
+- delete a dirty worktree without explicit confirmation
+- delete a task's Git branch during cancellation
 - execute arbitrary shell strings constructed from task content
 
 External commands must use argument arrays rather than interpolated shell commands.
@@ -279,15 +311,15 @@ The MVP does not include:
 
 The MVP is successful when a developer can:
 
-1. open Hester Mindr from Herdr
-2. create a task
-3. select the task
-4. start it
-5. automatically receive a new Git worktree
-6. automatically receive a new Herdr workspace
-7. have OpenCode start in that workspace
-8. have OpenCode receive the task
-9. see the agent status from the task board
-10. jump from the task directly to its workspace
+1. open the global Hester Mindr dashboard from Herdr
+2. create a task for a selected project
+3. automatically receive a new Git worktree and Herdr workspace
+4. have Claude Code start in the `harness` tab and receive the task
+5. use the `term` tab as a plain terminal at the same worktree
+6. see task lifecycle and agent status separately
+7. view tasks grouped across all registered projects
+8. place a task On Hold without stopping its agent
+9. cancel a task with stop-before-delete and dirty-worktree safety handling
+10. jump from a task directly to its workspace
 
 No manual workspace, worktree, or agent setup should be required.

@@ -4,6 +4,7 @@ import {
   buildAgentName,
   buildBranchName,
   buildTaskPrompt,
+  buildTaskResumePrompt,
   buildWorktreePath,
   slugify,
 } from "../src/app/prompt-builder.ts"
@@ -11,9 +12,10 @@ import {
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
     id: "TASK-004",
+    repository: "/repo",
     title: "Fix vehicle timezone",
     description: "Availability calculations currently use UTC.",
-    status: "todo",
+    status: "pending",
     createdAt: "2024-01-01T00:00:00.000Z",
     updatedAt: "2024-01-01T00:00:00.000Z",
     ...overrides,
@@ -54,25 +56,31 @@ describe("slugify", () => {
 describe("branch and worktree names", () => {
   test("builds agent/<id>-<slug> branch names", () => {
     expect(buildBranchName(makeTask())).toBe("agent/task-004-fix-vehicle-timezone")
+    expect(buildBranchName(makeTask(), "000123")).toBe(
+      "agent/task-004-fix-vehicle-timezone-000123",
+    )
   })
 
-  test("builds sanitized worktree paths under the configured directory", () => {
+  test("builds sanitized worktree paths under the repository .herdr directory", () => {
     const task = makeTask({ id: "TASK-007", title: "Fix café: paths/& worktrees!" })
-    expect(buildWorktreePath("/tmp/wt", task)).toBe(
-      "/tmp/wt/task-007-fix-cafe-paths-worktrees",
+    expect(buildWorktreePath(task)).toBe(
+      "/repo/.herdr/worktrees/task-007-fix-cafe-paths-worktrees",
+    )
+    expect(buildWorktreePath(task, "000123")).toBe(
+      "/repo/.herdr/worktrees/task-007-fix-cafe-paths-worktrees-000123",
     )
   })
 
   test("does not allow path traversal in worktree paths", () => {
     const task = makeTask({ id: "TASK-008", title: "../../etc/passwd" })
-    const path = buildWorktreePath("/tmp/wt", task)
-    expect(path).toBe("/tmp/wt/task-008-etc-passwd")
+    const path = buildWorktreePath(task)
+    expect(path).toBe("/repo/.herdr/worktrees/task-008-etc-passwd")
     expect(path).not.toContain("..")
   })
 
-  test("avoids double separators for trailing slash directories", () => {
-    expect(buildWorktreePath("/tmp/wt/", makeTask())).toBe(
-      "/tmp/wt/task-004-fix-vehicle-timezone",
+  test("strips trailing slashes from the repository path", () => {
+    expect(buildWorktreePath(makeTask({ repository: "/repo/" }))).toBe(
+      "/repo/.herdr/worktrees/task-004-fix-vehicle-timezone",
     )
   })
 })
@@ -83,6 +91,12 @@ describe("buildAgentName", () => {
     for (const suffix of ["000001", "ABC-123!!!", "", "deadbeef"]) {
       expect(buildAgentName(task, suffix)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
     }
+  })
+
+  test("includes the project, task, and attempt in the agent name", () => {
+    expect(buildAgentName(makeTask({ repository: "/projects/shop" }), "000001")).toBe(
+      "claude-shop-task-004-fix-000001",
+    )
   })
 
   test("truncates names to 32 characters", () => {
@@ -104,5 +118,13 @@ describe("buildTaskPrompt", () => {
     expect(prompt).toContain("Working rules:")
     expect(prompt).toContain("- Work only inside this task's workspace.")
     expect(prompt).toContain("- Do not perform destructive Git operations.")
+  })
+
+  test("builds a continuation prompt for reopening an In Progress execution", () => {
+    const prompt = buildTaskResumePrompt(makeTask())
+    expect(prompt).toContain("Continue the existing task execution")
+    expect(prompt).toContain("Inspect the current worktree before making changes")
+    expect(prompt).toContain("Fix vehicle timezone")
+    expect(prompt).toContain("Availability calculations currently use UTC.")
   })
 })

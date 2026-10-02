@@ -1,14 +1,22 @@
 import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/core"
 import type { TaskService } from "../app/task-service.ts"
+import type { ProjectService } from "../app/project-service.ts"
+import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { AppConfig } from "../config/config.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
+import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import { Board } from "./board.ts"
 
 export interface AppServices {
   taskService: TaskService
+  projectService: ProjectService
+  taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
+  clipboard: ClipboardClient
   config: AppConfig
+  repositoryContext?: string
+  initialAction?: "new-task"
   logger: Logger
   configPath: string
   stateDir: string
@@ -43,14 +51,19 @@ export class HesterMindrApp {
     try {
       const board = new Board({
         renderer,
+        repositoryContext: this.services.repositoryContext,
         taskService: this.services.taskService,
+        projectService: this.services.projectService,
+        taskWorkflowService: this.services.taskWorkflowService,
         executionService: this.services.executionService,
+        clipboard: this.services.clipboard,
         logger: this.services.logger,
         onQuit: () => this.shutdown(),
       })
       this.board = board
       renderer.root.add(board)
-      board.refresh()
+      board.refresh(await this.services.projectService.getProjectAvailability())
+      if (this.services.initialAction === "new-task") board.openNewTask()
 
       this.timer = setInterval(() => {
         void this.refreshBoard()
@@ -73,8 +86,11 @@ export class HesterMindrApp {
     const board = this.board
     if (!board) return
     try {
-      await this.services.executionService.refreshAll()
-      board.refresh()
+      const [, availability] = await Promise.all([
+        this.services.executionService.refreshAll(),
+        this.services.projectService.getProjectAvailability(),
+      ])
+      board.refresh(availability)
     } catch (error) {
       this.services.logger.error("ui.refresh.failed", {}, error)
       board.setStatus(`Refresh failed: ${errorMessage(error)}`)

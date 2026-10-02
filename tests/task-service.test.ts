@@ -5,12 +5,16 @@ import {
   TaskValidationError,
 } from "../src/app/task-service.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
+import { TASK_STATUSES } from "../src/domain/task.ts"
 import { InMemoryTaskRepository } from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const fixedNow = (): Date => new Date(FIXED_ISO)
 
-function makeService(): { repository: InMemoryTaskRepository; service: TaskService } {
+function makeService(): {
+  repository: InMemoryTaskRepository
+  service: TaskService
+} {
   const repository = new InMemoryTaskRepository()
   const service = new TaskService(repository, fixedNow)
   return { repository, service }
@@ -22,6 +26,7 @@ function makeExecution(
 ): TaskExecution {
   return {
     id: `exec-${taskId.toLowerCase()}`,
+    repository: "/repo",
     taskId,
     status: "running",
     branch: `agent/${taskId.toLowerCase()}-x`,
@@ -35,22 +40,65 @@ function makeExecution(
 }
 
 describe("TaskService", () => {
-  test("createTask allocates sequential TASK ids", async () => {
+  test("task lifecycle contains only user-facing states", () => {
+    expect(TASK_STATUSES).toEqual([
+      "pending",
+      "in_progress",
+      "on_hold",
+      "cancelled",
+      "done",
+    ])
+  })
+
+  test("createTask allocates sequential TASK ids scoped to the repository", async () => {
     const { service } = makeService()
-    const first = await service.createTask({ title: "First", description: "one" })
-    const second = await service.createTask({ title: "Second", description: "two" })
+    const first = await service.createTask("/repo", { title: "First", description: "one" })
+    const second = await service.createTask("/repo", { title: "Second", description: "two" })
 
     expect(first.id).toBe("TASK-001")
     expect(second.id).toBe("TASK-002")
-    expect(first.status).toBe("todo")
+    expect(first.repository).toBe("/repo")
+    expect(first.status).toBe("pending")
     expect(first.createdAt).toBe(FIXED_ISO)
     expect(first.updatedAt).toBe(FIXED_ISO)
     expect(first.activeExecutionId).toBeUndefined()
   })
 
+  test("global service creates and lists tasks using repository-scoped identity", async () => {
+    const repository = new InMemoryTaskRepository()
+    const service = new TaskService(repository, fixedNow)
+
+    const a = await service.createTask("/repo-a", { title: "A", description: "" })
+    const b = await service.createTask("/repo-b", { title: "B", description: "" })
+
+    expect(a.id).toBe("TASK-001")
+    expect(b.id).toBe("TASK-001")
+    expect(service.listTasks().map((task) => task.repository)).toEqual([
+      "/repo-a",
+      "/repo-b",
+    ])
+    expect(service.getTask("/repo-a", "TASK-001")?.title).toBe("A")
+    expect(service.getTask("/repo-b", "TASK-001")?.title).toBe("B")
+  })
+
+  test("createTask allocates ids independently per repository", async () => {
+    const { repository } = makeService()
+    const service = new TaskService(repository, fixedNow)
+
+    const a1 = await service.createTask("/repo-a", { title: "A1", description: "" })
+    const b1 = await service.createTask("/repo-b", { title: "B1", description: "" })
+    const a2 = await service.createTask("/repo-a", { title: "A2", description: "" })
+
+    expect(a1.id).toBe("TASK-001")
+    expect(b1.id).toBe("TASK-001")
+    expect(a2.id).toBe("TASK-002")
+    expect(a1.repository).toBe("/repo-a")
+    expect(b1.repository).toBe("/repo-b")
+  })
+
   test("createTask trims input and rejects an empty title", async () => {
     const { service } = makeService()
-    const task = await service.createTask({
+    const task = await service.createTask("/repo", {
       title: "  Trimmed  ",
       description: "  desc  ",
     })
@@ -58,80 +106,167 @@ describe("TaskService", () => {
     expect(task.description).toBe("desc")
 
     await expect(
-      service.createTask({ title: "   ", description: "x" }),
+      service.createTask("/repo", { title: "   ", description: "x" }),
     ).rejects.toBeInstanceOf(TaskValidationError)
   })
 
   test("updateTask persists edits", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Old", description: "old" })
+    const task = await service.createTask("/repo", { title: "Old", description: "old" })
 
-    const updated = await service.updateTask(task.id, {
+    const updated = await service.updateTask("/repo", task.id, {
       title: "New",
       description: "new",
     })
     expect(updated.title).toBe("New")
     expect(updated.description).toBe("new")
     expect(updated.updatedAt).toBe(FIXED_ISO)
-    expect(repository.getTask(task.id)?.title).toBe("New")
+    expect(repository.getTask("/repo", task.id)?.title).toBe("New")
 
     await expect(
-      service.updateTask("TASK-999", { title: "x", description: "" }),
+      service.updateTask("/repo", "TASK-999", { title: "x", description: "" }),
     ).rejects.toBeInstanceOf(TaskNotFoundError)
   })
 
   test("deleteTask removes a task that never started", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Delete me", description: "" })
+    const task = await service.createTask("/repo", { title: "Delete me", description: "" })
 
-    await service.deleteTask(task.id)
-    expect(repository.getTask(task.id)).toBeUndefined()
+    await service.deleteTask("/repo", task.id)
+    expect(repository.getTask("/repo", task.id)).toBeUndefined()
     expect(repository.listTasks()).toHaveLength(0)
 
-    await expect(service.deleteTask(task.id)).rejects.toBeInstanceOf(
+    await expect(service.deleteTask("/repo", task.id)).rejects.toBeInstanceOf(
       TaskNotFoundError,
     )
   })
 
-  test("deleteTask rejects a task that has executions", async () => {
+  test("deleteTask rejects a task with an active execution", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Has run", description: "" })
-    await repository.upsertExecution(makeExecution(task.id))
+    const task = await service.createTask("/repo", { title: "Running", description: "" })
+    await repository.upsertExecution(makeExecution(task.id, { status: "running" }))
 
-    await expect(service.deleteTask(task.id)).rejects.toBeInstanceOf(
+    await expect(service.deleteTask("/repo", task.id)).rejects.toBeInstanceOf(
       TaskValidationError,
     )
-    expect(repository.getTask(task.id)).toBeDefined()
+    expect(repository.getTask("/repo", task.id)).toBeDefined()
+  })
+
+  test("deleteTask removes a task whose executions finished and keeps their history", async () => {
+    const { repository, service } = makeService()
+    const done = await service.createTask("/repo", { title: "Done", description: "" })
+    const failed = await service.createTask("/repo", { title: "Failed", description: "" })
+    const cancelled = await service.createTask("/repo", { title: "Cancelled", description: "" })
+    await repository.upsertExecution(makeExecution(done.id, { status: "done" }))
+    await repository.upsertExecution(makeExecution(failed.id, { status: "failed" }))
+    await repository.upsertExecution(makeExecution(cancelled.id, { status: "cancelled" }))
+
+    await service.deleteTask("/repo", done.id)
+    await service.deleteTask("/repo", failed.id)
+    await service.deleteTask("/repo", cancelled.id)
+
+    expect(repository.listTasks()).toHaveLength(0)
+    expect(repository.listExecutions().map((execution) => execution.taskId)).toEqual([
+      done.id,
+      failed.id,
+      cancelled.id,
+    ])
+  })
+
+  test("createTask never reuses the id of a deleted task that has executions", async () => {
+    const { repository, service } = makeService()
+    await service.createTask("/repo", { title: "Keep", description: "" })
+    const ran = await service.createTask("/repo", { title: "Ran", description: "" })
+    await repository.upsertExecution(makeExecution(ran.id, { status: "done" }))
+    await service.deleteTask("/repo", ran.id)
+
+    const next = await service.createTask("/repo", { title: "Ran", description: "" })
+
+    expect(next.id).toBe("TASK-003")
+    expect(service.hasExecutions("/repo", next.id)).toBe(false)
+  })
+
+  test("executions only reserve ids within their own repository", async () => {
+    const { repository, service } = makeService()
+    await repository.upsertExecution(
+      makeExecution("TASK-005", { repository: "/other", status: "done" }),
+    )
+
+    const task = await service.createTask("/repo", { title: "First", description: "" })
+
+    expect(task.id).toBe("TASK-001")
   })
 
   test("markDone sets completedAt and clears the active execution", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Finish", description: "" })
+    const task = await service.createTask("/repo", { title: "Finish", description: "" })
 
-    const done = await service.markDone(task.id)
+    const done = await service.markDone("/repo", task.id)
     expect(done.status).toBe("done")
     expect(done.completedAt).toBe(FIXED_ISO)
     expect(done.activeExecutionId).toBeUndefined()
-    expect(repository.getTask(task.id)?.status).toBe("done")
+    expect(repository.getTask("/repo", task.id)?.status).toBe("done")
   })
 
   test("markDone rejects while an active execution exists", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Active", description: "" })
+    const task = await service.createTask("/repo", { title: "Active", description: "" })
     await repository.upsertExecution(makeExecution(task.id))
 
-    await expect(service.markDone(task.id)).rejects.toBeInstanceOf(
+    await expect(service.markDone("/repo", task.id)).rejects.toBeInstanceOf(
       TaskValidationError,
     )
   })
 
+  test("markOnHold restores the previous lifecycle state without changing the execution", async () => {
+    const { repository, service } = makeService()
+    const task = await service.createTask("/repo", { title: "Hold", description: "" })
+    const active = makeExecution(task.id, { id: "exec-hold", status: "running" })
+    await repository.upsertTask({ ...task, status: "in_progress", activeExecutionId: active.id })
+    await repository.upsertExecution(active)
+
+    const held = await service.markOnHold("/repo", task.id)
+
+    expect(held.status).toBe("on_hold")
+    expect(held.resumeStatus).toBe("in_progress")
+    expect(repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(active.id)
+
+    const released = await service.releaseHold("/repo", task.id)
+    expect(released.status).toBe("in_progress")
+    expect(released.resumeStatus).toBeUndefined()
+    expect(repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(active.id)
+  })
+
+  test("releasing a held pending task restores Pending", async () => {
+    const { service } = makeService()
+    const task = await service.createTask("/repo", { title: "Pending hold", description: "" })
+
+    const held = await service.markOnHold("/repo", task.id)
+    const released = await service.releaseHold("/repo", task.id)
+
+    expect(held.resumeStatus).toBe("pending")
+    expect(released.status).toBe("pending")
+  })
+
+  test("markCancelled prevents future execution but does not alter execution metadata", async () => {
+    const { repository, service } = makeService()
+    const task = await service.createTask("/repo", { title: "Cancel", description: "" })
+    const execution = makeExecution(task.id, { id: "exec-cancel" })
+    await repository.upsertExecution(execution)
+
+    const cancelled = await service.markCancelled("/repo", task.id)
+
+    expect(cancelled.status).toBe("cancelled")
+    expect(repository.getExecution(execution.id)).toEqual(execution)
+  })
+
   test("queries expose latest and active executions and execution existence", async () => {
     const { repository, service } = makeService()
-    const task = await service.createTask({ title: "Queries", description: "" })
+    const task = await service.createTask("/repo", { title: "Queries", description: "" })
 
-    expect(service.hasExecutions(task.id)).toBe(false)
-    expect(service.getLatestExecution(task.id)).toBeUndefined()
-    expect(service.getActiveExecution(task.id)).toBeUndefined()
+    expect(service.hasExecutions("/repo", task.id)).toBe(false)
+    expect(service.getLatestExecution("/repo", task.id)).toBeUndefined()
+    expect(service.getActiveExecution("/repo", task.id)).toBeUndefined()
 
     const active = makeExecution(task.id, {
       id: "exec-active",
@@ -146,8 +281,8 @@ describe("TaskService", () => {
     await repository.upsertExecution(active)
     await repository.upsertExecution(terminal)
 
-    expect(service.hasExecutions(task.id)).toBe(true)
-    expect(service.getLatestExecution(task.id)?.id).toBe("exec-done")
-    expect(service.getActiveExecution(task.id)?.id).toBe("exec-active")
+    expect(service.hasExecutions("/repo", task.id)).toBe(true)
+    expect(service.getLatestExecution("/repo", task.id)?.id).toBe("exec-done")
+    expect(service.getActiveExecution("/repo", task.id)?.id).toBe("exec-active")
   })
 })

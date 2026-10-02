@@ -1,5 +1,6 @@
 import type { AgentKind, AgentStartContext, AgentStatus } from "../src/domain/agent.ts"
 import type { Task } from "../src/domain/task.ts"
+import type { Project } from "../src/domain/project.ts"
 import {
   ACTIVE_EXECUTION_STATUSES,
   type TaskExecution,
@@ -13,9 +14,13 @@ import type { AgentAdapter } from "../src/infrastructure/agents/agent-adapter.ts
 import type {
   CreateWorktreeInput,
   GitClient,
+  RemoveWorktreeInput,
+  WorktreeIdentity,
 } from "../src/infrastructure/git/git-client.ts"
 import type {
   CreateWorkspaceInput,
+  CreateTabInput,
+  HerdrTab,
   HerdrClient,
   HerdrWorkspace,
   StartAgentInput,
@@ -44,28 +49,56 @@ function isActive(execution: TaskExecution): boolean {
 }
 
 export class InMemoryTaskRepository implements TaskRepository {
+  private projects: Project[] = []
   private tasks: Task[] = []
   private executions: TaskExecution[] = []
 
   async load(): Promise<void> {
     this.tasks = []
     this.executions = []
+    this.projects = []
   }
 
   snapshot(): PersistedState {
     return {
       version: PERSISTENCE_VERSION,
+      projects: this.projects.map((project) => ({ ...project })),
       tasks: this.tasks.map(cloneTask),
       executions: this.executions.map(cloneExecution),
     }
+  }
+
+  listProjects(): Project[] {
+    return this.projects.map((project) => ({ ...project }))
+  }
+
+  getProject(repository: string): Project | undefined {
+    const project = this.projects.find((candidate) => candidate.repository === repository)
+    return project === undefined ? undefined : { ...project }
+  }
+
+  async upsertProject(project: Project): Promise<void> {
+    const index = this.projects.findIndex(
+      (candidate) => candidate.repository === project.repository,
+    )
+    if (index === -1) this.projects.push({ ...project })
+    else this.projects[index] = { ...project }
   }
 
   listTasks(): Task[] {
     return this.tasks.map(cloneTask)
   }
 
-  getTask(id: string): Task | undefined {
-    const task = this.tasks.find((candidate) => candidate.id === id)
+  listTasksForRepository(repository: string): Task[] {
+    return this.tasks
+      .filter((candidate) => candidate.repository === repository)
+      .map(cloneTask)
+  }
+
+  getTask(repository: string, id: string): Task | undefined {
+    const task = this.tasks.find(
+      (candidate) => candidate.repository === repository && candidate.id === id,
+    )
     return task === undefined ? undefined : cloneTask(task)
   }
 
@@ -78,16 +111,18 @@ export class InMemoryTaskRepository implements TaskRepository {
     return execution === undefined ? undefined : cloneExecution(execution)
   }
 
-  getActiveExecutionForTask(taskId: string): TaskExecution | undefined {
-    return this.mostRecent(taskId, isActive)
+  getActiveExecutionForTask(repository: string, taskId: string): TaskExecution | undefined {
+    return this.mostRecent(repository, taskId, isActive)
   }
 
-  getLatestExecutionForTask(taskId: string): TaskExecution | undefined {
-    return this.mostRecent(taskId, () => true)
+  getLatestExecutionForTask(repository: string, taskId: string): TaskExecution | undefined {
+    return this.mostRecent(repository, taskId, () => true)
   }
 
   async upsertTask(task: Task): Promise<void> {
-    const index = this.tasks.findIndex((candidate) => candidate.id === task.id)
+    const index = this.tasks.findIndex(
+      (candidate) => candidate.repository === task.repository && candidate.id === task.id,
+    )
     if (index === -1) {
       this.tasks.push(cloneTask(task))
     } else {
@@ -106,19 +141,22 @@ export class InMemoryTaskRepository implements TaskRepository {
     }
   }
 
-  async deleteTask(id: string): Promise<void> {
-    const index = this.tasks.findIndex((candidate) => candidate.id === id)
+  async deleteTask(repository: string, id: string): Promise<void> {
+    const index = this.tasks.findIndex(
+      (candidate) => candidate.repository === repository && candidate.id === id,
+    )
     if (index === -1) return
     this.tasks.splice(index, 1)
   }
 
   private mostRecent(
+    repository: string,
     taskId: string,
     predicate: (execution: TaskExecution) => boolean,
   ): TaskExecution | undefined {
     let selected: TaskExecution | undefined
     for (const execution of this.executions) {
-      if (execution.taskId !== taskId) continue
+      if (execution.repository !== repository || execution.taskId !== taskId) continue
       if (!predicate(execution)) continue
       if (selected === undefined) {
         selected = execution
@@ -135,16 +173,30 @@ export class InMemoryTaskRepository implements TaskRepository {
 }
 
 export class FakeGitClient implements GitClient {
+  private worktreePaths = new Set<string>()
   validateRepositoryError?: Error
+  resolveRepositoryRootError?: Error
+  currentBranchError?: Error
   createWorktreeError?: Error
+  removeWorktreeError?: Error
   branchExistsError?: Error
   uncommittedChangesError?: Error
+  resolveRepositoryRootResult?: string
+  currentBranchResult?: string
   branchExistsResult = false
   uncommittedChangesResult = false
 
   readonly validateRepositoryCalls: string[] = []
+  readonly resolveRepositoryRootCalls: string[] = []
+  readonly getCurrentBranchCalls: string[] = []
   readonly branchExistsCalls: BranchExistsCall[] = []
   readonly createWorktreeCalls: CreateWorktreeInput[] = []
+  readonly removeWorktreeCalls: RemoveWorktreeInput[] = []
+  readonly isWorktreeRegisteredCalls: Array<{
+    repository: string
+    path: string
+    expected?: WorktreeIdentity
+  }> = []
   readonly hasUncommittedChangesCalls: string[] = []
 
   async validateRepository(path: string): Promise<void> {
@@ -152,6 +204,20 @@ export class FakeGitClient implements GitClient {
     if (this.validateRepositoryError !== undefined) {
       throw this.validateRepositoryError
     }
+  }
+
+  async resolveRepositoryRoot(path: string): Promise<string | undefined> {
+    this.resolveRepositoryRootCalls.push(path)
+    if (this.resolveRepositoryRootError !== undefined) {
+      throw this.resolveRepositoryRootError
+    }
+    return this.resolveRepositoryRootResult
+  }
+
+  async getCurrentBranch(repository: string): Promise<string | undefined> {
+    this.getCurrentBranchCalls.push(repository)
+    if (this.currentBranchError !== undefined) throw this.currentBranchError
+    return this.currentBranchResult
   }
 
   async branchExists(branch: string, repository?: string): Promise<boolean> {
@@ -169,6 +235,24 @@ export class FakeGitClient implements GitClient {
     if (this.createWorktreeError !== undefined) {
       throw this.createWorktreeError
     }
+    this.worktreePaths.add(input.path)
+  }
+
+  async isWorktreeRegistered(
+    repository: string,
+    path: string,
+    expected?: WorktreeIdentity,
+  ): Promise<boolean> {
+    this.isWorktreeRegisteredCalls.push(
+      expected === undefined ? { repository, path } : { repository, path, expected },
+    )
+    return this.worktreePaths.has(path)
+  }
+
+  async removeWorktree(input: RemoveWorktreeInput): Promise<void> {
+    this.removeWorktreeCalls.push({ ...input })
+    if (this.removeWorktreeError !== undefined) throw this.removeWorktreeError
+    this.worktreePaths.delete(input.path)
   }
 
   async hasUncommittedChanges(worktree: string): Promise<boolean> {
@@ -181,19 +265,35 @@ export class FakeGitClient implements GitClient {
 }
 
 export class FakeHerdrClient implements HerdrClient {
+  private readonly workspaces = new Set<string>()
   createWorkspaceResult: HerdrWorkspace = {
     workspaceId: "ws-1",
     tabId: "tab-1",
     rootPaneId: "pane-1",
   }
   createWorkspaceError?: Error
+  createTabResult: HerdrTab = { tabId: "tab-term", rootPaneId: "pane-term" }
+  createTabError?: Error
+  renameTabError?: Error
+  closeWorkspaceError?: Error
+  interruptAgentError?: Error
+  isAgentPresentError?: Error
+  agentPresent = true
+  interruptAgentStops = true
   focusWorkspaceError?: Error
   startAgentError?: Error
   promptError?: Error
   getAgentStatusError?: Error
+  workspaceExistsError?: Error
   agentStatus: AgentStatus = "unknown"
 
   readonly createWorkspaceCalls: CreateWorkspaceInput[] = []
+  readonly createTabCalls: CreateTabInput[] = []
+  readonly renameTabCalls: Array<{ tabId: string; label: string }> = []
+  readonly closeWorkspaceCalls: string[] = []
+  readonly workspaceExistsCalls: string[] = []
+  readonly interruptAgentCalls: string[] = []
+  readonly isAgentPresentCalls: string[] = []
   readonly focusWorkspaceCalls: string[] = []
   readonly startAgentCalls: StartAgentInput[] = []
   readonly promptCalls: AgentPromptCall[] = []
@@ -204,7 +304,32 @@ export class FakeHerdrClient implements HerdrClient {
     if (this.createWorkspaceError !== undefined) {
       throw this.createWorkspaceError
     }
+    this.workspaces.add(this.createWorkspaceResult.workspaceId)
     return { ...this.createWorkspaceResult }
+  }
+
+  async createTab(input: CreateTabInput): Promise<HerdrTab> {
+    this.createTabCalls.push({ ...input })
+    if (this.createTabError !== undefined) throw this.createTabError
+    return { ...this.createTabResult }
+  }
+
+  async renameTab(tabId: string, label: string): Promise<void> {
+    this.renameTabCalls.push({ tabId, label })
+    if (this.renameTabError !== undefined) throw this.renameTabError
+  }
+
+  async closeWorkspace(workspaceId: string): Promise<void> {
+    this.closeWorkspaceCalls.push(workspaceId)
+    if (this.closeWorkspaceError !== undefined) throw this.closeWorkspaceError
+    this.workspaces.delete(workspaceId)
+    this.agentPresent = false
+  }
+
+  async workspaceExists(workspaceId: string): Promise<boolean> {
+    this.workspaceExistsCalls.push(workspaceId)
+    if (this.workspaceExistsError !== undefined) throw this.workspaceExistsError
+    return this.workspaces.has(workspaceId)
   }
 
   async focusWorkspace(workspaceId: string): Promise<void> {
@@ -228,6 +353,18 @@ export class FakeHerdrClient implements HerdrClient {
     }
   }
 
+  async interruptAgent(name: string): Promise<void> {
+    this.interruptAgentCalls.push(name)
+    if (this.interruptAgentError !== undefined) throw this.interruptAgentError
+    if (this.interruptAgentStops) this.agentPresent = false
+  }
+
+  async isAgentPresent(name: string): Promise<boolean> {
+    this.isAgentPresentCalls.push(name)
+    if (this.isAgentPresentError !== undefined) throw this.isAgentPresentError
+    return this.agentPresent
+  }
+
   async getAgentStatus(name: string): Promise<AgentStatus> {
     this.getAgentStatusCalls.push(name)
     if (this.getAgentStatusError !== undefined) {
@@ -238,7 +375,7 @@ export class FakeHerdrClient implements HerdrClient {
 }
 
 export class FakeAgentAdapter implements AgentAdapter {
-  readonly kind: AgentKind = "opencode"
+  readonly kind: AgentKind = "claude"
   startError?: Error
   promptError?: Error
 

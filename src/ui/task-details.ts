@@ -7,50 +7,24 @@ import {
 } from "@opentui/core"
 import type { Task } from "../domain/task.ts"
 import type { TaskExecution } from "../domain/execution.ts"
-
-function formatDetails(task: Task, execution: TaskExecution | undefined): string {
-  const lines: Array<string | undefined> = [
-    `ID: ${task.id}`,
-    `Title: ${task.title}`,
-    `Status: ${task.status}`,
-    `Created: ${task.createdAt}`,
-    `Updated: ${task.updatedAt}`,
-    task.completedAt !== undefined ? `Completed: ${task.completedAt}` : undefined,
-    "",
-    "Description:",
-    task.description,
-  ]
-
-  if (execution) {
-    lines.push(
-      "",
-      "Execution:",
-      `  ID: ${execution.id}`,
-      `  Status: ${execution.status}`,
-      `  Branch: ${execution.branch}`,
-      `  Worktree: ${execution.worktreePath}`,
-      `  Workspace: ${execution.workspaceId !== "" ? execution.workspaceId : "(none)"}`,
-      `  Pane: ${execution.paneId !== "" ? execution.paneId : "(none)"}`,
-      `  Agent: ${execution.agent.kind} (${execution.agent.name})`,
-      `  Created: ${execution.createdAt}`,
-    )
-    if (execution.startedAt !== undefined) lines.push(`  Started: ${execution.startedAt}`)
-    if (execution.completedAt !== undefined) lines.push(`  Completed: ${execution.completedAt}`)
-    if (execution.error !== undefined && execution.error !== "") {
-      lines.push("", "Error:", execution.error)
-    }
-  } else {
-    lines.push("", "Execution:", "  (none)")
-  }
-
-  return lines.filter((line): line is string => line !== undefined).join("\n")
-}
+import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
+import {
+  buildCopyOptions,
+  copyOptionForKey,
+  formatTaskDetails,
+  type CopyOption,
+} from "./task-content.ts"
 
 export class TaskDetailsDialog extends BoxRenderable {
+  private readonly renderer: CliRenderer
+  private readonly clipboard: ClipboardClient
   private readonly scroll: ScrollBoxRenderable
   private readonly content: TextRenderable
+  private readonly status: TextRenderable
+  private readonly hint: TextRenderable
+  private options: CopyOption[] = []
 
-  constructor(renderer: CliRenderer) {
+  constructor(renderer: CliRenderer, clipboard: ClipboardClient) {
     super(renderer, {
       id: "task-details",
       visible: false,
@@ -68,6 +42,8 @@ export class TaskDetailsDialog extends BoxRenderable {
       gap: 1,
     })
 
+    this.renderer = renderer
+    this.clipboard = clipboard
     this.scroll = new ScrollBoxRenderable(renderer, {
       id: "task-details-scroll",
       flexGrow: 1,
@@ -84,17 +60,25 @@ export class TaskDetailsDialog extends BoxRenderable {
     })
     this.scroll.add(this.content)
     this.add(this.scroll)
-    this.add(
-      new TextRenderable(renderer, {
-        id: "task-details-hint",
-        content: "↑↓ scroll · Esc close",
-        fg: "#888888",
-      }),
-    )
+    this.status = new TextRenderable(renderer, {
+      id: "task-details-status",
+      content: "",
+      fg: "#88cc88",
+    })
+    this.add(this.status)
+    this.hint = new TextRenderable(renderer, {
+      id: "task-details-hint",
+      content: "",
+      fg: "#888888",
+    })
+    this.add(this.hint)
   }
 
   open(task: Task, execution: TaskExecution | undefined): void {
-    this.content.content = formatDetails(task, execution)
+    this.content.content = formatTaskDetails(task, execution)
+    this.options = buildCopyOptions(task, execution)
+    this.status.content = ""
+    this.hint.content = `↑↓ scroll · ${this.options.map((option) => `${option.key} ${option.label}`).join(" · ")} · Esc close`
     this.scroll.scrollTo(0)
     this.visible = true
   }
@@ -112,6 +96,29 @@ export class TaskDetailsDialog extends BoxRenderable {
       this.scroll.scrollBy({ x: 0, y: 1 })
       return true
     }
+    const option = copyOptionForKey(this.options, key.name)
+    if (option) {
+      void this.copy(option)
+    }
     return true
+  }
+
+  private async copy(option: CopyOption): Promise<void> {
+    let copied = false
+    try {
+      copied = await this.clipboard.copy(option.text)
+    } catch {
+      copied = false
+    }
+    if (!copied) {
+      try {
+        copied = this.renderer.copyToClipboardOSC52(option.text)
+      } catch {
+        copied = false
+      }
+    }
+    this.status.content = copied
+      ? `Copied ${option.label} to the clipboard.`
+      : `Could not copy ${option.label} to the clipboard.`
   }
 }

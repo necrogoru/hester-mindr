@@ -1,6 +1,8 @@
 # MVP Implementation Contract
 
-This document freezes the interfaces that parallel implementation work must not change.
+This document records the current implementation interfaces and ownership boundaries. The
+`task-dashboard-workflows` change intentionally evolves the original MVP contract for multi-project
+identity, persistence, lifecycle states, and Claude Code execution.
 Read `docs/Hester Mindr — MVP Software Design Document.md` and `docs/Hester Mindr — MVP PRD.md` first.
 
 The documents define product and architecture. This file defines the exact module boundaries,
@@ -23,11 +25,12 @@ Do not edit files outside your ownership:
 
 | Owner          | Files |
 | -------------- | ----- |
-| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/opencode-adapter.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
+| Domain/Application | `src/domain/*.ts`, `src/app/*.ts` |
+| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/*.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
 | UI             | `src/ui/*.ts`, `src/index.ts` |
 | Tests          | `tests/*.ts` |
 
-Already written and frozen (do not edit):
+Existing modules whose interfaces may evolve as required by the approved change:
 
 - `src/domain/task.ts`, `src/domain/execution.ts`, `src/domain/agent.ts`
 - `src/infrastructure/agents/agent-adapter.ts`
@@ -35,17 +38,20 @@ Already written and frozen (do not edit):
 - `src/config/config.ts`
 - `src/app/prompt-builder.ts`, `src/app/task-service.ts`, `src/app/execution-service.ts`
 
-## 2. Frozen domain types
+## 2. Domain types
 
 `src/domain/task.ts`:
 
 ```ts
-export type TaskStatus = "todo" | "running" | "blocked" | "done" | "failed"
+export type TaskStatus = "pending" | "in_progress" | "on_hold" | "cancelled" | "done"
+export type ResumableTaskStatus = "pending" | "in_progress"
 export interface Task {
   id: string
+  repository: string
   title: string
   description: string
   status: TaskStatus
+  resumeStatus?: ResumableTaskStatus
   activeExecutionId?: string
   createdAt: string
   updatedAt: string
@@ -53,24 +59,46 @@ export interface Task {
 }
 ```
 
+`repository` is the canonical repository root the task belongs to. Task identifiers are allocated
+per repository, so `TASK-001` may exist once per repository. Repository path plus task ID is the
+task's unique identity.
+
+`src/domain/project.ts`:
+
+```ts
+export interface Project {
+  repository: string
+  name: string
+  baseBranch: string
+  createdAt: string
+}
+```
+
 `src/domain/execution.ts`:
 
 ```ts
 export type ExecutionStatus =
-  | "starting" | "running" | "blocked" | "idle" | "done" | "failed" | "unknown"
+  | "starting" | "running" | "blocked" | "idle" | "done" | "failed" | "cancelled" | "stopped" | "unknown"
 export interface TaskExecution {
   id: string
+  repository: string
   taskId: string
   status: ExecutionStatus
   branch: string
   worktreePath: string
   workspaceId: string
   paneId: string
+  harnessTabId?: string
+  terminalTabId?: string
+  terminalPaneId?: string
+  workspaceClosed?: boolean
+  worktreeRemoved?: boolean
   agent: { kind: AgentKind; name: string }
   createdAt: string
   startedAt?: string
   completedAt?: string
   error?: string
+  cleanupError?: string
 }
 export const ACTIVE_EXECUTION_STATUSES: readonly ExecutionStatus[]
 export function isTerminalExecutionStatus(status: ExecutionStatus): boolean
@@ -79,7 +107,7 @@ export function isTerminalExecutionStatus(status: ExecutionStatus): boolean
 `src/domain/agent.ts`:
 
 ```ts
-export type AgentKind = "opencode"
+export type AgentKind = "opencode" | "claude"
 export type AgentStatus = "working" | "blocked" | "idle" | "done" | "unknown"
 export interface AgentStartContext { name: string; kind: AgentKind; paneId: string; cwd: string }
 export function isAgentStatus(value: string): value is AgentStatus
@@ -89,7 +117,9 @@ export function isAgentStatus(value: string): value is AgentStatus
 
 ### 3.1 Git (`src/infrastructure/git/git-client.ts`)
 
-Keep the existing `GitClient` interface exactly. Add:
+Keep the existing `GitClient` interface and add
+`resolveRepositoryRoot(path: string): Promise<string | undefined>` and
+`getCurrentBranch(repository: string): Promise<string | undefined>`. Add:
 
 ```ts
 export class GitCommandError extends Error {
@@ -98,7 +128,17 @@ export class GitCommandError extends Error {
 export class BunGitClient implements GitClient {
   constructor(gitBin?: string) // default "git"
 }
+export interface RemoveWorktreeInput {
+  repository: string
+  path: string
+  executionId: string
+  branch: string
+  allowDirty: boolean
+}
+export interface WorktreeIdentity { executionId: string; branch: string }
 ```
+
+Add `removeWorktree(input: RemoveWorktreeInput): Promise<void>` to `GitClient`.
 
 Behavior:
 
@@ -106,20 +146,36 @@ Behavior:
   Never shell-interpolate.
 - `validateRepository(path)`: run `git -C <path> rev-parse --show-toplevel`. Non-zero exit
   throws `GitCommandError`. This is the only repository validation.
+- `resolveRepositoryRoot(path)`: run `git -C <path> rev-parse --show-toplevel`. Return
+  `undefined` on non-zero exit or empty output. Otherwise resolve the main repository root via
+  `git -C <path> rev-parse --git-common-dir` (resolve a relative result against `<path>`, not the
+  toplevel, because Git reports it relative to the working directory); when the common dir basename
+  is `.git`, return its parent. Canonicalize the result with `realpathSync` (fall back to the raw
+  path on failure) so symlinked launch paths map to one repository identity.
 - `branchExists(branch, repository?)`: `git -C <repository ?? cwd> show-ref --verify --quiet refs/heads/<branch>`;
   return `false` on exit 1, `true` on exit 0, throw on other exits.
 - `createWorktree({ repository, path, branch, baseBranch })`:
   - Ensure the parent directory of `path` exists (`mkdir -p`) using `node:fs`.
+  - Ensure `.herdr/` is present in the repository's `.git/info/exclude` (resolve `--git-dir`,
+    expanding an absolute result; append the line only when absent). Worktrees live under
+    `<repository>/.herdr/worktrees/`, so this keeps them out of `git status`. The execution suffix
+    is included in the worktree name, so retries never reuse a prior execution's worktree.
   - If `branchExists(branch, repository)`, run `git -C <repository> worktree add <path> <branch>`.
   - Otherwise run `git -C <repository> worktree add -b <branch> <path> <baseBranch>`.
-  - Non-zero exit throws `GitCommandError` including stderr.
+   - Non-zero exit throws `GitCommandError` including stderr.
+- `isWorktreeRegistered(repository, path, expected?: WorktreeIdentity)`: return `true` only when Git lists the path
+  as an existing direct child of `<repository>/.herdr/worktrees/`. When `expected` is supplied,
+  require both its branch and execution-ID suffix to match the registered worktree.
 - `hasUncommittedChanges(worktree)`: `git -C <worktree> status --porcelain`; return `true`
   when stdout has any non-whitespace line.
+- `removeWorktree({ repository, path, executionId, branch, allowDirty })`: resolve both paths through symlinks; require
+  `path` to be one direct child of `<repository>/.herdr/worktrees/`; verify it is listed by
+  `git worktree list --porcelain` with the recorded branch and execution suffix; refuse dirty
+  removal unless `allowDirty` is true; and retain the branch.
 
 ### 3.2 Herdr (`src/infrastructure/herdr/herdr-client.ts`)
 
-Keep the existing `HerdrClient`, `HerdrWorkspace`, `CreateWorkspaceInput`, `StartAgentInput`
-types exactly. Add:
+Extend the existing `HerdrClient` with task-tab and safe cancellation operations. Add:
 
 ```ts
 export class HerdrCommandError extends Error {
@@ -127,6 +183,16 @@ export class HerdrCommandError extends Error {
 }
 export class BunHerdrClient implements HerdrClient {
   constructor(herdrBin?: string) // default process.env.HERDR_BIN_PATH ?? "herdr"
+}
+export interface CreateTabInput { workspaceId: string; cwd: string; label: string }
+export interface HerdrTab { tabId: string; rootPaneId: string }
+export interface HerdrClient {
+  createTab(input: CreateTabInput): Promise<HerdrTab>
+  renameTab(tabId: string, label: string): Promise<void>
+  closeWorkspace(workspaceId: string): Promise<void>
+  workspaceExists(workspaceId: string): Promise<boolean>
+  interruptAgent(name: string): Promise<void>
+  isAgentPresent(name: string): Promise<boolean>
 }
 ```
 
@@ -141,10 +207,19 @@ Behavior:
     `json.result.root_pane.pane_id`. Fall back to `json.result.workspace_id` and
     `json.result.root_pane.pane_id` if nested fields are missing.
   - `focusWorkspace`: `["workspace","focus",workspaceId]`.
+  - `createTab`: `["tab","create","--workspace",workspaceId,"--cwd",cwd,"--label",label,"--no-focus"]`.
+    Read `tab.tab_id` and `root_pane.pane_id` from the result.
+  - `renameTab`: `["tab","rename",tabId,label]`.
+  - `closeWorkspace`: `["workspace","close",workspaceId]`.
+  - `workspaceExists`: `["workspace","list"]`; inspect `result.workspaces[].workspace_id` and
+    return whether the stored workspace ID is present. Reject malformed list responses.
   - `startAgent`: `["agent","start",input.name,"--kind",input.kind,"--pane",input.paneId]`.
     This call blocks until Herdr detects the agent as ready (up to 30s). Pass through a
     `--timeout` of `"60000"` to give slow starts headroom.
   - `promptAgent`: `["agent","prompt",name,prompt]` — pass the prompt as ONE argv element.
+  - `interruptAgent`: `["agent","send-keys",name,"ctrl+c"]`.
+  - `isAgentPresent`: `["agent","list"]`; inspect `result.agents[].name` to verify that a stop
+    request actually removed the agent.
   - `getAgentStatus(name)`: `["agent","get",name]`. Read
     `json.result.agent.agent_status`, fall back to `json.result.agent_status`. If the agent is
     not found, or the binary is missing, or the response cannot be parsed, return `"unknown"`
@@ -152,7 +227,7 @@ Behavior:
     on a value that was actually present.
 - On non-zero exit, throw `HerdrCommandError` with stderr included.
 
-### 3.3 Agent adapter (`src/infrastructure/agents/opencode-adapter.ts`)
+### 3.3 Agent adapters (`src/infrastructure/agents/*.ts`)
 
 New file:
 
@@ -161,35 +236,52 @@ import type { AgentAdapter } from "./agent-adapter.ts"
 import type { HerdrClient } from "../herdr/herdr-client.ts"
 import type { AgentKind, AgentStartContext } from "../../domain/agent.ts"
 
-export class OpenCodeAdapter implements AgentAdapter {
-  readonly kind: AgentKind = "opencode"
+export class ClaudeAdapter implements AgentAdapter {
+  readonly kind: AgentKind = "claude"
   constructor(private readonly herdr: HerdrClient) {}
   start(context: AgentStartContext): Promise<void>   // delegates to herdr.startAgent({name,kind,paneId})
   prompt(agentName: string, prompt: string): Promise<void> // delegates to herdr.promptAgent
 }
 ```
 
-The adapter is intentionally thin: Herdr owns agent-kind behavior.
+The Claude adapter is intentionally thin: Herdr owns agent-kind behavior. Keep the existing
+OpenCode adapter available for persisted legacy executions, but new task executions use Claude.
 
 ### 3.4 Persistence (`src/infrastructure/persistence/json-task-repository.ts`)
 
-Keep `PersistedState`, `CorruptStateError`, `PERSISTENCE_VERSION`, and the `TaskRepository`
-interface exactly. Add:
+`PersistedState` version 2 contains `projects`, `tasks`, and `executions`. `TaskRepository` keys tasks
+by `(repository, id)` and execution queries by `(repository, taskId)`:
+
+```ts
+listTasksForRepository(repository: string): Task[]
+listTasks(): Task[]
+getTask(repository: string, id: string): Task | undefined
+listProjects(): Project[]
+getProject(repository: string): Project | undefined
+upsertProject(project: Project): Promise<void>
+getActiveExecutionForTask(repository: string, taskId: string): TaskExecution | undefined
+getLatestExecutionForTask(repository: string, taskId: string): TaskExecution | undefined
+deleteTask(repository: string, id: string): Promise<void>
+```
+
+Add:
 
 ```ts
 export class JsonTaskRepository implements TaskRepository {
-  constructor(stateDir: string) // file is join(stateDir, "tasks.json")
+  constructor(stateDir: string, legacyStateDir?: string)
+  // new file is join(stateDir, "tasks.json"); legacy source is left untouched
 }
 ```
 
 Behavior:
 
-- `load()`: if the file does not exist, initialize `{version: 1, tasks: [], executions: []}`
+- `load()`: if the file does not exist, initialize `{version: 2, projects: [], tasks: [], executions: []}`
   in memory and do not write yet. If it exists:
   - read, `JSON.parse`; on parse failure or shape mismatch (not object, wrong version, `tasks`
-    or `executions` not arrays) throw `CorruptStateError(path, cause)`.
+    or `executions`/`projects` not arrays) throw `CorruptStateError(path, cause)`.
   - Validate each task minimally (`id`, `title`, `status` strings) and each execution minimally
-    (`id`, `taskId`, `status` strings). Throw `CorruptStateError` on violation.
+    (`id`, `taskId`, `status` strings). Throw `CorruptStateError` on violation. A task missing a
+    string `repository` is normalized to `""` (legacy state written before repositories existed).
   - Never silently reset a corrupt board.
 - Writes MUST be atomic:
   1. `writeFile(tmpPath, data)` where `tmpPath = file + ".tmp"`.
@@ -197,46 +289,78 @@ Behavior:
   3. `renameSync(tmpPath, file)`.
   Then write a directory fsync if convenient (optional).
 - `snapshot()` returns a deep copy so callers cannot mutate internal state.
-- `upsertTask`/`upsertExecution` replace by `id` or append, then persist.
-- `deleteTask(id)` removes the task and persists. Executions are never deleted by the MVP.
-- `getActiveExecutionForTask(taskId)`: the most recent execution (by `createdAt`, then array
+- `upsertTask`/`upsertExecution` replace by key or append, then persist. Tasks key on
+  `(repository, id)`; executions key on execution ID and carry their repository.
+- `deleteTask(repository, id)` removes the task and persists. Executions are never deleted by the
+  MVP.
+- `listTasksForRepository(repository)` returns only tasks whose `repository` matches.
+- `getActiveExecutionForTask(repository, taskId)`: the most recent execution (by `createdAt`, then array
   order) whose status is in `ACTIVE_EXECUTION_STATUSES`.
-- `getLatestExecutionForTask(taskId)`: the most recent execution regardless of status.
+- `getLatestExecutionForTask(repository, taskId)`: the most recent execution regardless of status.
 - Keep an in-memory array; `load()` must be called once before reads/writes. Reads before
   `load()` return the empty initial state.
+- The global store lives at `~/hester-mindr/tasks.json`; mutations use a cross-process lock and
+  atomic replacement. First load imports version-1 `$HERDR_PLUGIN_STATE_DIR/tasks.json`, maps old
+  statuses, and preserves the old file.
 
-## 4. Application layer (already written, do not edit)
+## 4. Application layer
 
-`TaskService`:
+`ProjectService` and `TaskService` operate over the global repository:
 
 ```ts
-listTasks(): Task[]
-getTask(id): Task | undefined
-getLatestExecution(taskId): TaskExecution | undefined
-getActiveExecution(taskId): TaskExecution | undefined
-hasExecutions(taskId): boolean
-createTask(input: { title: string; description: string }): Promise<Task>
-updateTask(id, input): Promise<Task>
-deleteTask(id): Promise<void>
-markDone(id): Promise<Task>
+listProjects(): Project[]
+getProject(repository: string): Project | undefined
+registerProject(repository: string): Promise<Project>
+
+listTasks(): Task[] // all projects
+listTasksForProject(repository: string): Task[]
+getTask(repository: string, id: string): Task | undefined
+getLatestExecution(repository: string, taskId: string): TaskExecution | undefined
+getActiveExecution(repository: string, taskId: string): TaskExecution | undefined
+createTask(repository: string, input: { title: string; description: string }): Promise<Task>
+updateTask(repository: string, id: string, input): Promise<Task>
+deleteTask(repository: string, id: string): Promise<void>
+markDone(repository: string, id: string): Promise<Task>
+markOnHold(repository: string, id: string): Promise<Task>
+releaseHold(repository: string, id: string): Promise<Task>
 ```
+
+`resolveSessionRepository(git, cwd, configured)` returns `{ repository, source }`, preferring the
+repository detected at `cwd` and falling back to `configured` (`source: "config"`).
 
 `ExecutionService`:
 
 ```ts
-isStarting(taskId): boolean
-getExecutionForTask(taskId): TaskExecution | undefined
-getActiveExecution(taskId): TaskExecution | undefined
-start(taskId): Promise<TaskExecution>
-retry(taskId): Promise<TaskExecution>
-open(taskId): Promise<void>
-refresh(taskId): Promise<TaskExecution | undefined>
+isStarting(taskId, repository?): boolean
+getExecutionForTask(taskId, repository?): TaskExecution | undefined
+getActiveExecution(taskId, repository?): TaskExecution | undefined
+start(taskId, repository?): Promise<TaskExecution>
+retry(taskId, repository?): Promise<TaskExecution>
+open(taskId, repository?): Promise<void>
+cancel(
+  taskId: string,
+  repository: string,
+  confirmDirtyWorktree: (path: string) => Promise<boolean>,
+): Promise<ExecutionCancellationResult>
+refresh(taskId, repository?): Promise<TaskExecution | undefined>
 refreshAll(): Promise<void>
 ```
+
+`open` focuses a workspace that still exists. Otherwise, it may recreate tabs only when the
+execution's existing worktree is registered and present. It resumes Claude with a continuation
+prompt only for an In Progress task. If an On Hold task's agent is confirmed absent, store execution
+status `stopped`, clear its active-execution pointer, and leave the task On Hold. A live agent whose
+workspace is missing is reported without changing task/execution state rather than duplicated; a
+missing worktree is never recreated.
+
+`cancel` requests a Herdr interrupt, confirms the agent is absent before closing its workspace, then
+removes the worktree only after ownership and dirty-state checks. It retains the branch and returns
+`complete`, `retained`, or `incomplete` cleanup state.
 
 Constructors:
 
 ```ts
+new ProjectService(repository, git, config, now?)
 new TaskService(repository, now?)
 new ExecutionService({ repository, git, herdr, agents, config, logger, now?, createExecutionId? })
 ```
@@ -247,37 +371,75 @@ new ExecutionService({ repository, git, herdr, agents, config, logger, now?, cre
 
 The entrypoint must:
 
-1. Resolve `configDir = resolveConfigDir()`, `stateDir = resolveStateDir()`.
-2. `const config = loadConfig(configDir)`.
-3. Build adapters and services:
+1. Resolve `configDir = resolveConfigDir()`, `stateDir = resolveStateDir()` (default
+   `~/hester-mindr`), and `legacyStateDir = resolveLegacyStateDir()`.
+2. `const loadedConfig = loadConfig(configDir)`.
+3. Resolve project context from the invoking working directory; when absent, ask the user to select
+   or register a project. Keep the configured repository as the standalone fallback:
+
+```ts
+const git = new BunGitClient()
+const resolution = await resolveSessionRepository(git, process.cwd(), loadedConfig.repository)
+const config: AppConfig = { ...loadedConfig, repository: resolution.repository }
+```
+
+4. Build adapters and services:
 
 ```ts
 import { BunGitClient } from "./infrastructure/git/git-client.ts"
 import { BunHerdrClient } from "./infrastructure/herdr/herdr-client.ts"
-import { OpenCodeAdapter } from "./infrastructure/agents/opencode-adapter.ts"
+import { ClaudeAdapter } from "./infrastructure/agents/claude-adapter.ts"
 import { JsonTaskRepository } from "./infrastructure/persistence/json-task-repository.ts"
 import { JsonlLogger } from "./infrastructure/logging/logger.ts"
 
-const repository = new JsonTaskRepository(stateDir)
+const repository = new JsonTaskRepository(stateDir, legacyStateDir)
 await repository.load()
-const git = new BunGitClient()
 const herdr = new BunHerdrClient()
-const agents = new OpenCodeAdapter(herdr)
+const agents = new ClaudeAdapter(herdr)
 const logger = new JsonlLogger(join(stateDir, "logs"))
+const projectService = new ProjectService(repository, git, config)
 const taskService = new TaskService(repository)
 const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
-await new HesterMindrApp({ taskService, executionService, config, logger, configPath, stateDir }).run()
+const taskWorkflowService = new TaskWorkflowService({ taskService, executionService, projectService })
+await new HesterMindrApp({ projectService, taskService, taskWorkflowService, executionService, config, logger, configPath, stateDir }).run()
 ```
 
-4. If `loadConfig` or `repository.load()` throws, render a readable error to the terminal and
+5. If `loadConfig` or `repository.load()` throws, render a readable error to the terminal and
    exit non-zero instead of crashing with a stack trace. Do not write errors to stdout while
    the OpenTUI renderer owns the terminal.
 
 ### 5.2 `HesterMindrApp` (`src/ui/app.ts`)
 
 ```ts
+export interface TaskWorkflowService {
+  createAndStart(repository: string, input: { title: string; description: string }): Promise<TaskWorkflowResult>
+  cancel(repository: string, taskId: string, confirmDirtyWorktree: (path: string) => Promise<boolean>): Promise<TaskCancellationResult>
+}
+
+export interface TaskWorkflowResult {
+  task: Task
+  execution?: TaskExecution
+  error?: string
+}
+
+export type CancellationCleanupState = "complete" | "retained" | "incomplete"
+export interface TaskCancellationResult {
+  task: Task
+  cleanupState: CancellationCleanupState
+  execution?: TaskExecution
+  message?: string
+}
+
+export interface ExecutionCancellationResult {
+  state: CancellationCleanupState
+  execution?: TaskExecution
+  message?: string
+}
+
 export interface AppServices {
+  projectService: ProjectService
   taskService: TaskService
+  taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
   config: AppConfig
   logger: Logger
@@ -297,23 +459,27 @@ export class HesterMindrApp {
 
 ### 5.3 Board (`src/ui/board.ts`)
 
-- Renders the header `Hester Mindr`, three sections (`TODO`, `RUNNING`, `DONE`), and a footer.
-- Grouping: `todo` -> TODO; `running`, `blocked`, `failed` -> RUNNING; `done` -> DONE.
+- Renders the header `Hester Mindr`, project groups, task lifecycle status, and a footer.
+- Displays agent identity and live execution status separately from task lifecycle.
 - Row shape (no color needed to read status):
-  - todo: `○ TASK-004  Add vehicle search filters`
-  - running/blocked/failed: `● TASK-002  Implement Stripe webhook    opencode  working`
-    (use `●` for running, `▲` for blocked, `!` for failed, and print the execution status word)
-  - done: `✓ TASK-001  Add pagination`
+  - pending: `○ TASK-004  Add vehicle search filters  Pending`
+  - in progress: `● TASK-002  Implement Stripe webhook  In Progress  claude  working`
+  - on hold: `Ⅱ TASK-003  Availability  On Hold  claude  blocked`
+  - cancelled: `× TASK-005  Remove old endpoint  Cancelled`
+  - done: `✓ TASK-001  Add pagination  Done`
 - Selected row is visibly highlighted (inverse or `>` prefix) and readable without color.
 - Footer shows the available keys for the current selection, e.g.
-  `↑↓ Navigate  Enter Open  a Start  n New  e Edit  d Done  x Delete  r Refresh  ? Help  q Quit`.
+  `↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
   - `up`/`k` previous task, `down`/`j` next task
-  - `return` open: if the task has an execution with a workspace, `executionService.open(task.id)`;
-    otherwise show task details
-  - `n` new task form, `e` edit form, `a` start (launch `executionService.start` in the
-    background; show a transient status line; refresh on completion), `d` mark done,
-    `x` delete with confirmation, `r` refresh, `?` help overlay, `q`/`escape` quit
+  - `return` open: if the task has an execution, call
+    `executionService.open(task.id, task.repository)` to focus or recover its workspace; otherwise
+    show task details; `v` always shows task details without focusing a workspace
+  - `n` always opens project selection; the dedicated New Task host action uses its invocation
+    repository context when available
+  - `a` starts/retries Pending tasks or In Progress tasks with no active execution; `h` hold/release,
+    `c` cancel through safe cleanup, `d` delete with confirmation, `D` mark done, `r` refresh,
+    `?` help overlay, `q`/`escape` quit
 - Commands that do not apply to the selected task state must be ignored (e.g. `a` on a running
   task, `e` on a running task).
 - Long start transactions must not block the UI: call `start` without awaiting the render, and
@@ -324,11 +490,13 @@ export class HesterMindrApp {
 - `src/ui/task-form.ts`: `TaskFormDialog` with a title `InputRenderable` and description
   `TextareaRenderable`. `Tab` switches focus, `ctrl+s` saves, `escape` cancels. Returns a
   `{title, description}` result or `undefined` on cancel.
-- `src/ui/task-details.ts`: `TaskDetailsDialog` shows title, description, status, execution id,
-  branch, worktree path, workspace id, agent name/status, and any `execution.error`. `escape`
-  closes.
+- `src/ui/task-details.ts`: `TaskDetailsDialog` shows title, description, repository, status,
+  execution id, branch, worktree path, workspace id, agent name/status, and any `execution.error`.
+  `c` copies all details; `t`, `d`, `p`, `r`, `b`, `w`, and `s` copy title, description, prompt,
+  repository, branch, worktree, and workspace respectively when available. `escape` closes.
 - `src/ui/confirmation-dialog.ts`: `ConfirmationDialog` with a yes/no prompt. `y`/`return`
-  confirm, `n`/`escape` cancel. Used for delete (destructive actions require confirmation).
+  confirm, `n`/`escape` cancel. Used for cancellation cleanup and dirty-worktree deletion; deleting
+  a dirty worktree requires explicit confirmation.
 - `src/ui/task-list.ts`: `TaskListView` responsible for turning tasks + executions into
   display rows and tracking the selected index. Keep rendering logic here so `Board` stays small.
 
@@ -371,7 +539,7 @@ renderer.destroy()                 // required on every shutdown path
 
 ## 6. Tests contract
 
-Write fakes implementing the port interfaces (no real Git, Herdr, OpenCode, or OpenTUI):
+Write fakes implementing the port interfaces (no real Git, Herdr, Claude Code, or OpenTUI):
 
 ```ts
 class InMemoryTaskRepository implements TaskRepository
@@ -384,19 +552,30 @@ Required coverage:
 
 - prompt-builder: prompt includes id/title/description and working rules; `slugify` handles
   unicode, punctuation, length, and empty input; branch is `agent/<id>-<slug>`; agent names match
-  `/^[a-z][a-z0-9_-]{0,31}$/`; worktree paths are sanitized.
-- task-service: create allocates `TASK-001`, `TASK-002`; empty title rejected; edit persists;
-  delete unused task works; delete after an execution exists is rejected; mark done sets
+  `/^[a-z][a-z0-9_-]{0,31}$/`; worktree paths are sanitized and live under
+  `<repository>/.herdr/worktrees/`.
+- repository-resolver: detected root wins; fall back to configured on `undefined`, thrown error, or
+  blank detection.
+- git-client: `resolveRepositoryRoot` returns the canonical root from the repo dir, from a nested
+  subdirectory, and from inside a linked worktree; returns `undefined` outside a repository.
+- task-service: create allocates `TASK-001`, `TASK-002` scoped per repository (two repositories can
+  both allocate `TASK-001`); empty title rejected; edit persists;
+  delete unused task works; delete while an execution is active is rejected; delete after
+  executions finish keeps them and the deleted id is never reallocated; mark done sets
   `completedAt`.
 - execution-service:
   - start happy path: worktree created, workspace created, agent started, prompt sent, execution
-    persisted `running`, task `running` with `activeExecutionId`.
+    persisted `running`, task `in_progress` with `activeExecutionId`.
   - duplicate start for an active task is rejected.
-  - workspace creation failure: execution persisted `failed` with `error`, task `failed`, and
+  - workspace creation failure: execution persisted `failed` with `error`, task `pending`, and
     the earlier worktree metadata preserved (no silent cleanup).
   - agent start failure and prompt failure behave the same way.
   - `mapAgentStatus` and `taskStatusFromExecution` mappings.
-  - `refresh` maps Herdr `working`/`blocked`/`done` to execution status and updates the task.
-  - `open` focuses the latest workspace; throws when there is no workspace.
-- persistence: `JsonTaskRepository` round-trips tasks/executions; corrupt JSON throws
-  `CorruptStateError`; writes are atomic (no `.tmp` left behind).
+  - `refresh` maps Herdr `working`/`blocked`/`done` to execution status without overwriting task
+    lifecycle; On Hold remains On Hold.
+  - `open` focuses an existing workspace; if closed, recreates tabs only from a registered,
+    present worktree; resumes only In Progress tasks; records an absent On Hold agent as Stopped
+    without changing task status; throws when the worktree is missing.
+- persistence: `JsonTaskRepository` round-trips projects/tasks/executions; corrupt JSON throws
+  `CorruptStateError`; concurrent writers preserve updates; writes are atomic (no `.tmp` left
+  behind); legacy migration maps statuses and preserves its source.

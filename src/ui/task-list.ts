@@ -1,38 +1,59 @@
+import { basename } from "node:path"
+import type { Project } from "../domain/project.ts"
 import type { Task, TaskStatus } from "../domain/task.ts"
 import type { TaskExecution } from "../domain/execution.ts"
+import type { ProjectService } from "../app/project-service.ts"
 import type { TaskService } from "../app/task-service.ts"
 
-export type BoardSection = "TODO" | "RUNNING" | "DONE"
-
-export const SECTION_ORDER: readonly BoardSection[] = ["TODO", "RUNNING", "DONE"]
-
 export interface TaskRow {
+  key: string
   task: Task
-  section: BoardSection
   execution?: TaskExecution
   marker: string
   display: string
 }
 
-const TITLE_WIDTH = 34
-const AGENT_WIDTH = 8
+export interface ProjectTaskGroup {
+  repository: string
+  name: string
+  available: boolean | undefined
+  rows: TaskRow[]
+}
 
-function sectionFor(status: TaskStatus): BoardSection {
-  if (status === "done") return "DONE"
-  if (status === "todo") return "TODO"
-  return "RUNNING"
+const TITLE_WIDTH = 34
+const STATUS_ORDER: readonly TaskStatus[] = [
+  "pending",
+  "in_progress",
+  "on_hold",
+  "cancelled",
+  "done",
+]
+
+function statusLabel(status: TaskStatus): string {
+  switch (status) {
+    case "pending":
+      return "Pending"
+    case "in_progress":
+      return "In Progress"
+    case "on_hold":
+      return "On Hold"
+    case "cancelled":
+      return "Cancelled"
+    case "done":
+      return "Done"
+  }
 }
 
 function markerFor(status: TaskStatus): string {
   switch (status) {
-    case "todo":
+    case "pending":
       return "○"
-    case "running":
+    case "in_progress":
       return "●"
-    case "blocked":
-      return "▲"
-    case "failed":
-      return "!"
+    case "on_hold":
+      return "Ⅱ"
+    case "cancelled":
+      return "×"
     case "done":
       return "✓"
   }
@@ -42,44 +63,79 @@ function padEnd(value: string, width: number): string {
   return value.length >= width ? value : value + " ".repeat(width - value.length)
 }
 
-function formatRow(task: Task, execution: TaskExecution | undefined, section: BoardSection): string {
-  const marker = markerFor(task.status)
-  if (section !== "RUNNING") {
-    return `${marker} ${task.id}  ${task.title}`
-  }
-  const agentKind = execution?.agent.kind ?? ""
-  const statusWord = execution?.status ?? task.status
-  return (
-    `${marker} ${task.id}  ${padEnd(task.title, TITLE_WIDTH)}  ` +
-    `${padEnd(agentKind, AGENT_WIDTH)}  ${statusWord}`
-  )
+function formatRow(task: Task, execution: TaskExecution | undefined): string {
+  const base = `${markerFor(task.status)} ${task.id}  ${padEnd(task.title, TITLE_WIDTH)}  ${statusLabel(task.status)}`
+  return execution === undefined ? base : `${base}  ${execution.agent.kind}  ${execution.status}`
+}
+
+function projectName(repository: string, project: Project | undefined): string {
+  if (project) return project.name
+  if (repository === "") return "Unassigned legacy tasks"
+  return basename(repository) || repository
+}
+
+function taskKey(repository: string, id: string): string {
+  return JSON.stringify([repository, id])
 }
 
 export class TaskListView {
+  private groups: ProjectTaskGroup[] = []
   private rows: TaskRow[] = []
   private selectedIndex = 0
+  private availability = new Map<string, boolean>()
 
-  constructor(private readonly taskService: TaskService) {}
+  constructor(
+    private readonly taskService: TaskService,
+    private readonly projectService: ProjectService,
+  ) {}
 
-  refresh(): void {
-    const previousId = this.getSelectedTask()?.id
-    const tasks = [...this.taskService.listTasks()].sort((a, b) => a.id.localeCompare(b.id))
+  refresh(availability?: ReadonlyMap<string, boolean>): void {
+    if (availability) this.availability = new Map(availability)
+    const previousKey = this.getSelectedRow()?.key
+    const tasks = this.taskService.listTasks()
+    const projects = this.projectService.listProjects()
+    const projectByRepository = new Map(projects.map((project) => [project.repository, project]))
+    const repositoryPaths = new Set<string>([
+      ...projects.map((project) => project.repository),
+      ...tasks.map((task) => task.repository),
+    ])
+    const orderedRepositories = [...repositoryPaths].sort((left, right) => {
+      const leftName = projectName(left, projectByRepository.get(left))
+      const rightName = projectName(right, projectByRepository.get(right))
+      return leftName.localeCompare(rightName) || left.localeCompare(right)
+    })
 
-    const buckets: Record<BoardSection, TaskRow[]> = { TODO: [], RUNNING: [], DONE: [] }
-    for (const task of tasks) {
-      const execution = this.taskService.getLatestExecution(task.id)
-      const section = sectionFor(task.status)
-      buckets[section].push({
-        task,
-        section,
-        execution,
-        marker: markerFor(task.status),
-        display: formatRow(task, execution, section),
-      })
-    }
+    this.groups = orderedRepositories.map((repository) => {
+      const rows = tasks
+        .filter((task) => task.repository === repository)
+        .sort((left, right) => {
+          const statusDifference = STATUS_ORDER.indexOf(left.status) - STATUS_ORDER.indexOf(right.status)
+          return statusDifference || left.id.localeCompare(right.id) || left.title.localeCompare(right.title)
+        })
+        .map((task) => {
+          const execution = this.taskService.getLatestExecution(repository, task.id)
+          return {
+            key: taskKey(repository, task.id),
+            task,
+            execution,
+            marker: markerFor(task.status),
+            display: formatRow(task, execution),
+          }
+        })
 
-    this.rows = [...buckets.TODO, ...buckets.RUNNING, ...buckets.DONE]
-    this.selectById(previousId)
+      return {
+        repository,
+        name: projectName(repository, projectByRepository.get(repository)),
+        available: this.availability.get(repository),
+        rows,
+      }
+    })
+    this.rows = this.groups.flatMap((group) => group.rows)
+    this.selectByKey(previousKey)
+  }
+
+  getProjectGroups(): readonly ProjectTaskGroup[] {
+    return this.groups
   }
 
   getRows(): readonly TaskRow[] {
@@ -114,13 +170,22 @@ export class TaskListView {
     return `${this.isSelected(row) ? "> " : "  "}${row.display}`
   }
 
-  signature(): string {
-    return `${this.selectedIndex}\n${this.rows.map((row) => row.display).join("\n")}`
+  renderableId(row: TaskRow): string {
+    return `row-${encodeURIComponent(row.key)}`
   }
 
-  private selectById(taskId: string | undefined): void {
-    if (taskId !== undefined) {
-      const index = this.rows.findIndex((row) => row.task.id === taskId)
+  signature(): string {
+    const groups = this.groups.map((group) =>
+      `${group.repository}:${group.name}:${String(group.available)}\n${group.rows
+        .map((row) => `${row.key}:${row.display}`)
+        .join("\n")}`,
+    )
+    return `${this.selectedIndex}\n${groups.join("\n")}`
+  }
+
+  private selectByKey(key: string | undefined): void {
+    if (key !== undefined) {
+      const index = this.rows.findIndex((row) => row.key === key)
       if (index >= 0) {
         this.selectedIndex = index
         return

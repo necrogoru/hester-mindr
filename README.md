@@ -1,10 +1,11 @@
 # Hester Mindr
 
-A Herdr plugin: a terminal task board for tasks executed by AI coding agents.
+A Herdr plugin: a global, keyboard-first terminal dashboard for tasks across local Git projects.
 
-Every task execution runs in its own Git worktree and its own Herdr workspace, so agents never
-share a working directory. From the board you can create a task, start an OpenCode agent for it,
-watch the live agent status, and jump straight into the agent's workspace.
+Every task execution runs in its own Git worktree and Herdr workspace, with Claude Code in a
+`harness` tab and a plain terminal in a `term` tab. New Task saves the task and starts the execution
+in one flow. The dashboard groups tasks by repository and shows task lifecycle separately from the
+agent's live state.
 
 See `docs/Hester Mindr — MVP PRD.md` for the product requirements and
 `docs/Hester Mindr — MVP Software Design Document.md` for the architecture.
@@ -14,7 +15,7 @@ See `docs/Hester Mindr — MVP PRD.md` for the product requirements and
 - [Bun](https://bun.sh) 1.3+
 - [Herdr](https://herdr.dev) 0.8.0+
 - Git
-- OpenCode, supported through Herdr's `opencode` agent kind
+- Claude Code, supported through Herdr's `claude` agent kind
 
 ## Install as a Herdr plugin
 
@@ -30,16 +31,26 @@ From GitHub (once published):
 herdr plugin install owner/repo
 ```
 
-Then bind a key in `~/.config/herdr/config.toml`:
+Bind the dashboard and New Task actions in `~/.config/herdr/config.toml`:
 
 ```toml
 [[keys.command]]
-key = "prefix+t"
+key = "prefix+h"
 type = "plugin_action"
-command = "hester-mindr.board"
+command = "hester-mindr.dashboard"
+description = "Open Hester Mindr"
+
+[[keys.command]]
+key = "prefix+n"
+type = "plugin_action"
+command = "hester-mindr.new-task"
+description = "Create a task for the current project"
 ```
 
-Or open the pane directly:
+The actions are globally available. The dedicated New Task action uses the repository containing its
+invoking pane when Herdr supplies one; otherwise it asks you to choose a registered project or enter
+a repository path. From the dashboard, `n` always opens the project picker and never inherits the
+repository where the dashboard was opened. You can also open the dashboard pane directly:
 
 ```sh
 herdr plugin pane open --plugin hester-mindr --entrypoint board
@@ -61,38 +72,76 @@ is written on first run if none exists.
 ```json
 {
   "repository": "/Users/you/projects/my-project",
-  "baseBranch": "main",
-  "worktreeDirectory": "~/.local/share/herdr-hester-mindr/worktrees"
+  "baseBranch": "main"
 }
 ```
 
-- `repository` — the single Git repository this board operates against.
-- `baseBranch` — the branch new task branches are based on.
-- `worktreeDirectory` — where per-task Git worktrees are created.
+- `repository` — standalone fallback repository. In Herdr, task creation uses an explicit project
+  context or the project picker.
+- `baseBranch` — fallback base branch; each registered project stores its own base branch, initially
+  taken from its checked-out branch when available.
 
-The repository is validated before an execution is created.
+Each project is identified by its canonical repository path. Projects and tasks are stored globally;
+actual Git checkouts remain in their existing locations.
 
-Task and execution state lives at `$HERDR_PLUGIN_STATE_DIR/tasks.json`. Writes are atomic. A corrupt
-state file produces a visible error instead of silently resetting the board. Operational logs are
-written to `$HERDR_PLUGIN_STATE_DIR/logs/hester-mindr.log`.
+Per-execution Git worktrees are created inside the repository at
+`<repository>/.herdr/worktrees/<task-id>-<slug>-<attempt>`. Branches use the matching
+`agent/<task-id>-<slug>-<attempt>` name. Hester Mindr adds `.herdr/` to the repository's
+`.git/info/exclude` so worktrees never show up as untracked files. A retry always gets a new
+worktree and branch; earlier failed attempts remain available for inspection.
+
+Project, task, and execution state lives at `~/hester-mindr/tasks.json`. Writes are atomic and
+serialized across app instances. On first use, legacy data at `$HERDR_PLUGIN_STATE_DIR/tasks.json`
+is imported without deleting the source; ambiguous legacy executions are retained and reported. A
+corrupt state file produces a visible error instead of silently resetting the board. Operational
+logs are written to `~/hester-mindr/logs/hester-mindr.log`.
 
 ## Keyboard
 
 ```text
 ↑ / k    previous task
 ↓ / j    next task
-Enter    open task, or focus the task's workspace
-n        new task
+Enter    open task/workspace, recreating a closed workspace when its worktree remains available
+v        view full task content
+n        new task (choose project)
 e        edit task
-a        start task
-d        mark done
-x        delete task (never started only, with confirmation)
+a        start/retry a pending task or In Progress task with no active execution
+h        place on hold / release hold (does not stop the agent)
+c        cancel (stops agent and safely removes task worktree)
+d        delete task (not while active, with confirmation; any worktree and branch are kept)
+D        mark done
 r        refresh
 ?        help
 q / Esc  quit
 ```
 
-Status is readable without color: `○` todo, `●` running, `▲` blocked, `!` failed, `✓` done.
+Inside the task details view:
+
+```text
+c        copy all details
+t        copy title
+d        copy description
+p        copy agent prompt
+r        copy repository
+b        copy branch
+w        copy worktree path
+s        copy workspace id (when available)
+```
+
+Copy uses the native clipboard command when available and falls back to the terminal's OSC52
+clipboard protocol.
+
+Task status is readable without color: `○` Pending, `●` In Progress, `Ⅱ` On Hold, `×` Cancelled,
+`✓` Done. Agent state (for example, `working` or `blocked`) is displayed separately. On Hold does
+not itself stop the agent. If its closed workspace is reopened and Herdr confirms the agent is gone,
+the execution is recorded as `stopped` while the task remains On Hold. Cancelling stops the agent and
+closes its task workspace before worktree cleanup; dirty worktrees require explicit confirmation,
+and the branch is retained.
+
+Enter focuses an existing workspace. If it has been closed, Hester Mindr recreates `harness` and
+`term` tabs only when the original worktree is still registered and present. Claude receives a
+continuation prompt only for In Progress tasks; no agent starts for Pending, On Hold, Done, or
+Cancelled tasks. A missing worktree is never recreated automatically.
 
 ## Architecture
 
@@ -100,10 +149,10 @@ Status is readable without color: `○` todo, `●` running, `▲` blocked, `!` 
 OpenTUI UI  ->  Application services  ->  Adapters (Git / Herdr / Agent)  ->  JSON persistence
 ```
 
-- `src/domain` — task, execution, and agent types.
-- `src/app` — `TaskService`, `ExecutionService`, `prompt-builder`.
-- `src/infrastructure` — Git CLI, Herdr CLI, OpenCode adapter, JSON repository, logger.
-- `src/ui` — OpenTUI board, forms, details, confirmation dialog.
+- `src/domain` — project, task, execution, and agent types.
+- `src/app` — project/task/workflow/execution services and prompt/context resolution.
+- `src/infrastructure` — Git CLI, Herdr CLI, Claude adapter, JSON repository, logger.
+- `src/ui` — OpenTUI project dashboard, forms, details, and confirmation dialogs.
 
 The UI never runs Git or Herdr directly. All external commands use argument arrays, never
 interpolated shell strings. Agent-specific behavior sits behind `AgentAdapter`.

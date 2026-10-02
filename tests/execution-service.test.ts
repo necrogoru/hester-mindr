@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   ActiveExecutionError,
+  CancelledTaskError,
   ExecutionError,
   ExecutionService,
   TaskNotFoundError,
@@ -26,7 +27,6 @@ const fixedNow = (): Date => new Date(FIXED_ISO)
 const BASE_CONFIG: AppConfig = {
   repository: "/repo",
   baseBranch: "main",
-  worktreeDirectory: "/worktrees",
 }
 
 interface Harness {
@@ -68,6 +68,7 @@ function createHarness(): Harness {
 function makeExecution(overrides: Partial<TaskExecution> = {}): TaskExecution {
   return {
     id: "exec-manual",
+    repository: "/repo",
     taskId: "TASK-999",
     status: "running",
     branch: "agent/task-999-manual",
@@ -92,7 +93,7 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
 describe("ExecutionService.start", () => {
   test("happy path creates worktree, workspace, agent, prompt and marks running", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "Fix vehicle timezone",
       description: "Use the vehicle timezone.",
     })
@@ -102,57 +103,80 @@ describe("ExecutionService.start", () => {
     const slug = "fix-vehicle-timezone"
     expect(execution.id).toBe("exec-000001")
     expect(execution.status).toBe("running")
-    expect(execution.branch).toBe(`agent/task-001-${slug}`)
-    expect(execution.worktreePath).toBe(`/worktrees/task-001-${slug}`)
+    expect(execution.branch).toBe(`agent/task-001-${slug}-000001`)
+    expect(execution.worktreePath).toBe(`/repo/.herdr/worktrees/task-001-${slug}-000001`)
     expect(execution.workspaceId).toBe("ws-1")
     expect(execution.paneId).toBe("pane-1")
+    expect(execution.harnessTabId).toBe("tab-1")
+    expect(execution.terminalTabId).toBe("tab-term")
+    expect(execution.terminalPaneId).toBe("pane-term")
+    expect(execution.harnessTabId).toBe("tab-1")
+    expect(execution.terminalTabId).toBe("tab-term")
+    expect(execution.terminalPaneId).toBe("pane-term")
     expect(execution.createdAt).toBe(FIXED_ISO)
     expect(execution.startedAt).toBe(FIXED_ISO)
     expect(execution.agent).toEqual({
-      kind: "opencode",
-      name: "agent-task-001-000001",
+      kind: "claude",
+      name: "claude-repo-task-001-fix-000001",
     })
 
     expect(h.git.validateRepositoryCalls).toEqual(["/repo"])
     expect(h.git.createWorktreeCalls).toEqual([
       {
         repository: "/repo",
-        path: `/worktrees/task-001-${slug}`,
-        branch: `agent/task-001-${slug}`,
+        path: `/repo/.herdr/worktrees/task-001-${slug}-000001`,
+        branch: `agent/task-001-${slug}-000001`,
         baseBranch: "main",
       },
     ])
     expect(h.herdr.createWorkspaceCalls).toEqual([
       {
-        cwd: `/worktrees/task-001-${slug}`,
-        label: "TASK-001 Fix vehicle timezone",
+        cwd: `/repo/.herdr/worktrees/task-001-${slug}-000001`,
+        label: "repo TASK-001 Fix vehicle timezone",
+      },
+    ])
+    expect(h.herdr.renameTabCalls).toEqual([{ tabId: "tab-1", label: "harness" }])
+    expect(h.herdr.createTabCalls).toEqual([
+      {
+        workspaceId: "ws-1",
+        cwd: `/repo/.herdr/worktrees/task-001-${slug}-000001`,
+        label: "term",
+      },
+    ])
+    expect(h.herdr.renameTabCalls).toEqual([{ tabId: "tab-1", label: "harness" }])
+    expect(h.herdr.createTabCalls).toEqual([
+      {
+        workspaceId: "ws-1",
+        cwd: `/repo/.herdr/worktrees/task-001-${slug}-000001`,
+        label: "term",
       },
     ])
     expect(h.agents.startCalls).toEqual([
       {
-        name: "agent-task-001-000001",
-        kind: "opencode",
+        name: "claude-repo-task-001-fix-000001",
+        kind: "claude",
         paneId: "pane-1",
-        cwd: `/worktrees/task-001-${slug}`,
+        cwd: `/repo/.herdr/worktrees/task-001-${slug}-000001`,
       },
     ])
     expect(h.agents.promptCalls).toHaveLength(1)
     const promptCall = h.agents.promptCalls[0]
-    expect(promptCall?.agentName).toBe("agent-task-001-000001")
+    expect(promptCall?.agentName).toBe("claude-repo-task-001-fix-000001")
     expect(promptCall?.prompt).toContain("TASK-001")
     expect(promptCall?.prompt).toContain("Fix vehicle timezone")
     expect(promptCall?.prompt).toContain("Use the vehicle timezone.")
+    expect(h.herdr.focusWorkspaceCalls).toEqual(["ws-1"])
 
-    const stored = h.repository.getActiveExecutionForTask(task.id)
+    const stored = h.repository.getActiveExecutionForTask("/repo", task.id)
     expect(stored?.status).toBe("running")
-    const storedTask = h.repository.getTask(task.id)
-    expect(storedTask?.status).toBe("running")
+    const storedTask = h.repository.getTask("/repo", task.id)
+    expect(storedTask?.status).toBe("in_progress")
     expect(storedTask?.activeExecutionId).toBe("exec-000001")
   })
 
   test("duplicate start for an active task is rejected", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "Dup", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "Dup", description: "" })
     await h.service.start(task.id)
 
     await expect(h.service.start(task.id)).rejects.toBeInstanceOf(ActiveExecutionError)
@@ -160,7 +184,7 @@ describe("ExecutionService.start", () => {
 
   test("a concurrent start while an execution is starting is rejected", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "Concurrent",
       description: "",
     })
@@ -177,9 +201,34 @@ describe("ExecutionService.start", () => {
     await expect(h.service.start("TASK-404")).rejects.toBeInstanceOf(TaskNotFoundError)
   })
 
+  test("start rejects a Cancelled task before creating an execution", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Cancelled", description: "" })
+    await h.taskService.markCancelled("/repo", task.id)
+
+    await expect(h.service.start(task.id)).rejects.toBeInstanceOf(CancelledTaskError)
+    expect(h.git.createWorktreeCalls).toHaveLength(0)
+    expect(h.repository.listExecutions()).toHaveLength(0)
+  })
+
+  test("starts from the base branch recorded for the task's project", async () => {
+    const h = createHarness()
+    await h.repository.upsertProject({
+      repository: "/repo",
+      name: "repo",
+      baseBranch: "release/next",
+      createdAt: FIXED_ISO,
+    })
+    const task = await h.taskService.createTask("/repo", { title: "Project branch", description: "" })
+
+    await h.service.start(task.id, task.repository)
+
+    expect(h.git.createWorktreeCalls[0]?.baseBranch).toBe("release/next")
+  })
+
   test("workspace creation failure fails execution and preserves worktree metadata", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "Workspace fails",
       description: "",
     })
@@ -190,25 +239,70 @@ describe("ExecutionService.start", () => {
     const execution = (error as ExecutionError).execution
     expect(execution?.status).toBe("failed")
     expect(execution?.error).toContain("workspace boom")
-    expect(execution?.branch).toBe("agent/task-001-workspace-fails")
-    expect(execution?.worktreePath).toBe("/worktrees/task-001-workspace-fails")
+    expect(execution?.branch).toBe("agent/task-001-workspace-fails-000001")
+    expect(execution?.worktreePath).toBe("/repo/.herdr/worktrees/task-001-workspace-fails-000001")
     expect(execution?.workspaceId).toBe("")
 
     expect(h.git.createWorktreeCalls).toHaveLength(1)
-    const stored = h.repository.getLatestExecutionForTask(task.id)
+    const stored = h.repository.getLatestExecutionForTask("/repo", task.id)
     expect(stored?.status).toBe("failed")
     expect(stored?.error).toContain("workspace boom")
     expect(stored?.branch).toBe(execution?.branch)
     expect(stored?.worktreePath).toBe(execution?.worktreePath)
     expect(h.service.getActiveExecution(task.id)).toBeUndefined()
     expect(h.service.getExecutionForTask(task.id)?.status).toBe("failed")
-    expect(h.repository.getTask(task.id)?.status).toBe("failed")
-    expect(h.repository.getTask(task.id)?.activeExecutionId).toBeUndefined()
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBeUndefined()
+  })
+
+  test("terminal tab creation failure preserves the harness and worktree metadata", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Term tab fails", description: "" })
+    h.herdr.createTabError = new Error("term tab unavailable")
+
+    const error = await captureError(h.service.start(task.id))
+    expect(error).toBeInstanceOf(ExecutionError)
+    const execution = (error as ExecutionError).execution
+    expect(execution?.status).toBe("failed")
+    expect(execution?.workspaceId).toBe("ws-1")
+    expect(execution?.harnessTabId).toBe("tab-1")
+    expect(execution?.worktreePath).toContain(".herdr/worktrees/")
+    expect(execution?.error).toContain("term tab unavailable")
+    expect(h.agents.startCalls).toHaveLength(0)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+  })
+
+  test("tab setup failure preserves the workspace metadata and returns the task to Pending", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Tab fails", description: "" })
+    h.herdr.createTabError = new Error("terminal tab boom")
+
+    const error = await captureError(h.service.start(task.id))
+    expect(error).toBeInstanceOf(ExecutionError)
+    const execution = (error as ExecutionError).execution
+    expect(execution?.status).toBe("failed")
+    expect(execution?.error).toContain("terminal tab boom")
+    expect(execution?.workspaceId).toBe("ws-1")
+    expect(execution?.harnessTabId).toBe("tab-1")
+    expect(execution?.terminalTabId).toBeUndefined()
+    expect(h.agents.startCalls).toHaveLength(0)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+  })
+
+  test("workspace focus failure does not turn a started execution into a failure", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Focus fails", description: "" })
+    h.herdr.focusWorkspaceError = new Error("focus boom")
+
+    const execution = await h.service.start(task.id)
+
+    expect(execution.status).toBe("running")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
   })
 
   test("agent start failure marks execution failed and preserves workspace", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "Agent fails",
       description: "",
     })
@@ -217,18 +311,18 @@ describe("ExecutionService.start", () => {
     const error = await captureError(h.service.start(task.id))
     expect(error).toBeInstanceOf(ExecutionError)
 
-    const stored = h.repository.getLatestExecutionForTask(task.id)
+    const stored = h.repository.getLatestExecutionForTask("/repo", task.id)
     expect(stored?.status).toBe("failed")
     expect(stored?.error).toContain("agent boom")
     expect(stored?.workspaceId).toBe("ws-1")
     expect(stored?.paneId).toBe("pane-1")
-    expect(stored?.worktreePath).toBe("/worktrees/task-001-agent-fails")
-    expect(h.repository.getTask(task.id)?.status).toBe("failed")
+    expect(stored?.worktreePath).toBe("/repo/.herdr/worktrees/task-001-agent-fails-000001")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
   })
 
   test("prompt failure fails the execution after the agent started", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "Prompt fails",
       description: "",
     })
@@ -238,17 +332,17 @@ describe("ExecutionService.start", () => {
     expect(error).toBeInstanceOf(ExecutionError)
 
     expect(h.agents.startCalls).toHaveLength(1)
-    const stored = h.repository.getLatestExecutionForTask(task.id)
+    const stored = h.repository.getLatestExecutionForTask("/repo", task.id)
     expect(stored?.status).toBe("failed")
     expect(stored?.error).toContain("prompt boom")
     expect(stored?.workspaceId).toBe("ws-1")
     expect(stored?.startedAt).toBe(FIXED_ISO)
-    expect(h.repository.getTask(task.id)?.status).toBe("failed")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
   })
 
   test("retry starts a new execution after a failure", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "Retry", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "Retry", description: "" })
     h.herdr.createWorkspaceError = new Error("workspace boom")
     await captureError(h.service.start(task.id))
 
@@ -256,8 +350,13 @@ describe("ExecutionService.start", () => {
     const execution = await h.service.retry(task.id)
     expect(execution.status).toBe("running")
     expect(execution.id).toBe("exec-000002")
-    expect(h.repository.getTask(task.id)?.status).toBe("running")
-    expect(h.repository.getTask(task.id)?.activeExecutionId).toBe("exec-000002")
+    expect(execution.branch).toBe("agent/task-001-retry-000002")
+    expect(execution.worktreePath).toBe("/repo/.herdr/worktrees/task-001-retry-000002")
+    expect(h.repository.listExecutions()[0]?.worktreePath).toBe(
+      "/repo/.herdr/worktrees/task-001-retry-000001",
+    )
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe("exec-000002")
   })
 })
 
@@ -277,13 +376,14 @@ describe("status mapping", () => {
 
   test("taskStatusFromExecution translates execution statuses", () => {
     const cases: Array<[ExecutionStatus, TaskStatus]> = [
-      ["starting", "running"],
-      ["running", "running"],
-      ["idle", "running"],
-      ["unknown", "running"],
-      ["blocked", "blocked"],
-      ["done", "done"],
-      ["failed", "failed"],
+      ["stopped", "pending"],
+      ["starting", "in_progress"],
+      ["running", "in_progress"],
+      ["idle", "in_progress"],
+      ["unknown", "in_progress"],
+      ["blocked", "in_progress"],
+      ["done", "in_progress"],
+      ["failed", "pending"],
     ]
     for (const [executionStatus, taskStatus] of cases) {
       expect(taskStatusFromExecution(executionStatus)).toBe(taskStatus)
@@ -292,36 +392,49 @@ describe("status mapping", () => {
 })
 
 describe("ExecutionService.refresh", () => {
+  test("agent refresh does not release an On Hold task", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Hold refresh", description: "" })
+    const started = await h.service.start(task.id)
+    await h.taskService.markOnHold("/repo", task.id)
+
+    h.herdr.agentStatus = "working"
+    await h.service.refresh(task.id)
+
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("on_hold")
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(started.id)
+  })
+
   test("syncs execution and task status from Herdr", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "Refresh", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "Refresh", description: "" })
     const started = await h.service.start(task.id)
 
     h.herdr.agentStatus = "idle"
     const idle = await h.service.refresh(task.id)
     expect(idle?.status).toBe("idle")
-    expect(h.repository.getTask(task.id)?.status).toBe("running")
-    expect(h.repository.getTask(task.id)?.activeExecutionId).toBe(started.id)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe(started.id)
 
     h.herdr.agentStatus = "unknown"
     expect((await h.service.refresh(task.id))?.status).toBe("unknown")
-    expect(h.repository.getTask(task.id)?.status).toBe("running")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
 
     h.herdr.agentStatus = "working"
     expect((await h.service.refresh(task.id))?.status).toBe("running")
 
     h.herdr.agentStatus = "blocked"
     expect((await h.service.refresh(task.id))?.status).toBe("blocked")
-    expect(h.repository.getTask(task.id)?.status).toBe("blocked")
-    expect(h.repository.getTask(task.id)?.activeExecutionId).toBe(started.id)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe(started.id)
 
     h.herdr.agentStatus = "done"
     const done = await h.service.refresh(task.id)
     expect(done?.status).toBe("done")
     expect(done?.completedAt).toBe(FIXED_ISO)
-    expect(h.repository.getTask(task.id)?.status).toBe("done")
-    expect(h.repository.getTask(task.id)?.completedAt).toBe(FIXED_ISO)
-    expect(h.repository.getTask(task.id)?.activeExecutionId).toBeUndefined()
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
+    expect(h.repository.getTask("/repo", task.id)?.completedAt).toBeUndefined()
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBeUndefined()
     expect(h.herdr.getAgentStatusCalls).toEqual([
       started.agent.name,
       started.agent.name,
@@ -333,37 +446,191 @@ describe("ExecutionService.refresh", () => {
 
   test("returns undefined without an active execution", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "No exec", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "No exec", description: "" })
     expect(await h.service.refresh(task.id)).toBeUndefined()
     expect(h.herdr.getAgentStatusCalls).toHaveLength(0)
   })
 
   test("keeps the execution when the mapped status is unchanged", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "Same", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "Same", description: "" })
     const started = await h.service.start(task.id)
 
     h.herdr.agentStatus = "working"
     const refreshed = await h.service.refresh(task.id)
     expect(refreshed?.status).toBe("running")
     expect(refreshed?.completedAt).toBeUndefined()
-    expect(h.repository.getLatestExecutionForTask(task.id)?.id).toBe(started.id)
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.id).toBe(started.id)
   })
 })
 
 describe("ExecutionService.open", () => {
   test("focuses the latest execution workspace", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({ title: "Open", description: "" })
+    const task = await h.taskService.createTask("/repo", { title: "Open", description: "" })
     await h.service.start(task.id)
 
     await h.service.open(task.id)
-    expect(h.herdr.focusWorkspaceCalls).toEqual(["ws-1"])
+    expect(h.herdr.focusWorkspaceCalls).toEqual(["ws-1", "ws-1"])
+    expect(h.herdr.workspaceExistsCalls).toEqual(["ws-1"])
+  })
+
+  test("recreates a closed In Progress workspace and resumes Claude in its harness tab", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Resume work", description: "Keep going." })
+    const started = await h.service.start(task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+    h.herdr.createWorkspaceResult = {
+      workspaceId: "ws-reopened",
+      tabId: "tab-harness-reopened",
+      rootPaneId: "pane-harness-reopened",
+    }
+    h.herdr.createTabResult = {
+      tabId: "tab-term-reopened",
+      rootPaneId: "pane-term-reopened",
+    }
+
+    await h.service.open(task.id, "/repo")
+
+    const reopened = h.service.getExecutionForTask(task.id, "/repo")
+    expect(reopened?.workspaceId).toBe("ws-reopened")
+    expect(reopened?.harnessTabId).toBe("tab-harness-reopened")
+    expect(reopened?.terminalTabId).toBe("tab-term-reopened")
+    expect(reopened?.terminalPaneId).toBe("pane-term-reopened")
+    expect(reopened?.workspaceClosed).toBe(false)
+    expect(reopened?.status).toBe("running")
+    expect(h.herdr.renameTabCalls.at(-1)).toEqual({ tabId: "tab-harness-reopened", label: "harness" })
+    expect(h.herdr.createTabCalls.at(-1)).toEqual({
+      workspaceId: "ws-reopened",
+      cwd: started.worktreePath,
+      label: "term",
+    })
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe(started.id)
+    expect(h.agents.startCalls).toHaveLength(2)
+    expect(h.agents.promptCalls.at(-1)?.prompt).toContain("Continue the existing task execution")
+    expect(h.herdr.focusWorkspaceCalls.at(-1)).toBe("ws-reopened")
+    expect(h.herdr.isAgentPresentCalls).toEqual([started.agent.name])
+  })
+
+  test("reopens an On Hold workspace, records its absent agent as stopped, and keeps the task On Hold", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Paused", description: "Wait." })
+    const started = await h.service.start(task.id)
+    await h.taskService.markOnHold("/repo", task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+
+    await h.service.open(task.id, "/repo")
+
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("on_hold")
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBeUndefined()
+    expect(h.service.getExecutionForTask(task.id, "/repo")?.status).toBe("stopped")
+    expect(h.service.getExecutionForTask(task.id, "/repo")?.workspaceClosed).toBe(false)
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)).toBeUndefined()
+
+    const released = await h.taskService.releaseHold("/repo", task.id)
+    expect(released.status).toBe("in_progress")
+    h.herdr.createWorkspaceResult = {
+      workspaceId: "ws-next-attempt",
+      tabId: "tab-next-attempt",
+      rootPaneId: "pane-next-attempt",
+    }
+    const next = await h.service.start(task.id, "/repo")
+    expect(next.id).not.toBe(started.id)
+    expect(next.status).toBe("running")
+  })
+
+  test("does not mark an On Hold execution stopped when its agent is still present", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Held agent", description: "" })
+    const started = await h.service.start(task.id)
+    await h.taskService.markOnHold("/repo", task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+    h.herdr.agentPresent = true
+
+    await expect(h.service.open(task.id, "/repo")).rejects.toThrow("agent is still present")
+
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("on_hold")
+    expect(h.service.getExecutionForTask(task.id, "/repo")?.status).toBe("running")
+    expect(h.herdr.createWorkspaceCalls).toHaveLength(1)
+  })
+
+  test("does not start a duplicate agent when the closed In Progress agent is still present", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Still alive", description: "" })
+    const started = await h.service.start(task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+    h.herdr.agentPresent = true
+
+    await expect(h.service.open(task.id, "/repo")).rejects.toThrow("agent is still present")
+
+    expect(h.herdr.createWorkspaceCalls).toHaveLength(1)
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(started.id)
+  })
+
+  test("deduplicates concurrent attempts to reopen the same workspace", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Open once", description: "" })
+    const started = await h.service.start(task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+
+    const results = await Promise.allSettled([
+      h.service.open(task.id, "/repo"),
+      h.service.open(task.id, "/repo"),
+    ])
+
+    expect(results.every((result) => result.status === "fulfilled")).toBe(true)
+    expect(h.herdr.createWorkspaceCalls).toHaveLength(2)
+    expect(h.agents.startCalls).toHaveLength(2)
+  })
+
+  test("does not recreate a workspace when its worktree was removed", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Missing worktree", description: "" })
+    const started = await h.service.start(task.id)
+    await h.herdr.closeWorkspace(started.workspaceId)
+    await h.git.removeWorktree({
+      repository: "/repo",
+      path: started.worktreePath,
+      executionId: started.id,
+      branch: started.branch,
+      allowDirty: false,
+    })
+
+    await expect(h.service.open(task.id, "/repo")).rejects.toThrow("worktree is unavailable")
+
+    expect(h.herdr.createWorkspaceCalls).toHaveLength(1)
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.git.createWorktreeCalls).toHaveLength(1)
+  })
+
+  test("reopens a Pending task's failed execution without starting an agent", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Inspect failure", description: "" })
+    h.agents.startError = new Error("agent start failed")
+    await captureError(h.service.start(task.id))
+    const failed = h.service.getExecutionForTask(task.id, "/repo")
+    expect(failed?.status).toBe("failed")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+
+    await h.herdr.closeWorkspace(failed?.workspaceId ?? "")
+    h.herdr.createWorkspaceResult = {
+      workspaceId: "ws-pending-reopened",
+      tabId: "tab-pending-reopened",
+      rootPaneId: "pane-pending-reopened",
+    }
+
+    await h.service.open(task.id, "/repo")
+
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+    expect(h.service.getExecutionForTask(task.id, "/repo")?.workspaceId).toBe("ws-pending-reopened")
   })
 
   test("throws when there is no workspace", async () => {
     const h = createHarness()
-    const task = await h.taskService.createTask({
+    const task = await h.taskService.createTask("/repo", {
       title: "No workspace",
       description: "",
     })
@@ -374,5 +641,16 @@ describe("ExecutionService.open", () => {
       makeExecution({ taskId: task.id, workspaceId: "" }),
     )
     await expect(h.service.open(task.id)).rejects.toBeInstanceOf(ExecutionError)
+  })
+
+  test("does not focus a workspace already closed during cancellation", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Closed", description: "" })
+    await h.repository.upsertExecution(
+      makeExecution({ taskId: task.id, workspaceClosed: true }),
+    )
+
+    await expect(h.service.open(task.id)).rejects.toBeInstanceOf(ExecutionError)
+    expect(h.herdr.focusWorkspaceCalls).toHaveLength(0)
   })
 })

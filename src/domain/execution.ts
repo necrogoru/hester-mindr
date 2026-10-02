@@ -7,10 +7,13 @@ export type ExecutionStatus =
   | "idle"
   | "done"
   | "failed"
+  | "cancelled"
+  | "stopped"
   | "unknown"
 
 export interface TaskExecution {
   id: string
+  repository: string
   taskId: string
 
   status: ExecutionStatus
@@ -20,6 +23,11 @@ export interface TaskExecution {
 
   workspaceId: string
   paneId: string
+  harnessTabId?: string
+  terminalTabId?: string
+  terminalPaneId?: string
+  workspaceClosed?: boolean
+  worktreeRemoved?: boolean
 
   agent: {
     kind: AgentKind
@@ -30,6 +38,7 @@ export interface TaskExecution {
   startedAt?: string
   completedAt?: string
   error?: string
+  cleanupError?: string
 }
 
 export const ACTIVE_EXECUTION_STATUSES: readonly ExecutionStatus[] = [
@@ -41,5 +50,5 @@ export const ACTIVE_EXECUTION_STATUSES: readonly ExecutionStatus[] = [
 ]
 
 export function isTerminalExecutionStatus(status: ExecutionStatus): boolean {
-  return status === "done" || status === "failed"
+  return status === "done" || status === "failed" || status === "cancelled" || status === "stopped"
 }

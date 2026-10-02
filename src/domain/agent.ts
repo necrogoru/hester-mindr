@@ -1,4 +1,4 @@
-export type AgentKind = "opencode"
+export type AgentKind = "opencode" | "claude"
 
 export type AgentStatus = "working" | "blocked" | "idle" | "done" | "unknown"
 
@@ -9,7 +9,7 @@ export interface AgentStartContext {
   cwd: string
 }
 
-export const AGENT_KINDS: readonly AgentKind[] = ["opencode"]
+export const AGENT_KINDS: readonly AgentKind[] = ["opencode", "claude"]
 
 export const AGENT_STATUSES: readonly AgentStatus[] = [
   "working",

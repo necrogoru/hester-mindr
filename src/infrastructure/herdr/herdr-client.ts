@@ -11,6 +11,17 @@ export interface CreateWorkspaceInput {
   label: string
 }
 
+export interface CreateTabInput {
+  workspaceId: string
+  cwd: string
+  label: string
+}
+
+export interface HerdrTab {
+  tabId: string
+  rootPaneId: string
+}
+
 export interface StartAgentInput {
   name: string
   kind: AgentKind
@@ -20,11 +31,23 @@ export interface StartAgentInput {
 export interface HerdrClient {
   createWorkspace(input: CreateWorkspaceInput): Promise<HerdrWorkspace>
 
+  createTab(input: CreateTabInput): Promise<HerdrTab>
+
+  renameTab(tabId: string, label: string): Promise<void>
+
+  closeWorkspace(workspaceId: string): Promise<void>
+
+  workspaceExists(workspaceId: string): Promise<boolean>
+
   focusWorkspace(workspaceId: string): Promise<void>
 
   startAgent(input: StartAgentInput): Promise<void>
 
   promptAgent(name: string, prompt: string): Promise<void>
+
+  interruptAgent(name: string): Promise<void>
+
+  isAgentPresent(name: string): Promise<boolean>
 
   getAgentStatus(name: string): Promise<AgentStatus>
 }
@@ -72,15 +95,69 @@ export class BunHerdrClient implements HerdrClient {
       ""
     const tabId = getString(result, "tab", "tab_id") ?? getString(result, "tab_id") ?? ""
     const rootPaneId = getString(result, "root_pane", "pane_id") ?? ""
-    if (workspaceId === "" || rootPaneId === "") {
+    if (workspaceId === "" || tabId === "" || rootPaneId === "") {
       throw new HerdrCommandError(
-        "herdr workspace create response is missing workspace_id or root_pane.pane_id.",
+        "herdr workspace create response is missing workspace, tab, or root pane identifiers.",
         args,
         "",
         0,
       )
     }
     return { workspaceId, tabId, rootPaneId }
+  }
+
+  async createTab(input: CreateTabInput): Promise<HerdrTab> {
+    const args = [
+      "tab",
+      "create",
+      "--workspace",
+      input.workspaceId,
+      "--cwd",
+      input.cwd,
+      "--label",
+      input.label,
+      "--no-focus",
+    ]
+    const json = await this.runJson(args)
+    const result = isRecord(json) ? json.result : undefined
+    const tabId = getString(result, "tab", "tab_id") ?? ""
+    const rootPaneId = getString(result, "root_pane", "pane_id") ?? ""
+    if (tabId === "" || rootPaneId === "") {
+      throw new HerdrCommandError(
+        "herdr tab create response is missing tab or root pane identifiers.",
+        args,
+        "",
+        0,
+      )
+    }
+    return { tabId, rootPaneId }
+  }
+
+  async renameTab(tabId: string, label: string): Promise<void> {
+    await this.runOrThrow(["tab", "rename", tabId, label])
+  }
+
+  async closeWorkspace(workspaceId: string): Promise<void> {
+    await this.runOrThrow(["workspace", "close", workspaceId])
+  }
+
+  async workspaceExists(workspaceId: string): Promise<boolean> {
+    const args = ["workspace", "list"]
+    const json = await this.runJson(args)
+    const result = isRecord(json) ? json.result : undefined
+    const workspaces =
+      isRecord(result) && Array.isArray(result.workspaces) ? result.workspaces : undefined
+    if (!workspaces) {
+      throw new HerdrCommandError(
+        "herdr workspace list response is missing its workspaces array.",
+        args,
+        "",
+        0,
+      )
+    }
+    return workspaces.some(
+      (workspace) => isRecord(workspace) && workspace.workspace_id === workspaceId,
+    )
   }
 
   async focusWorkspace(workspaceId: string): Promise<void> {
@@ -103,6 +180,26 @@ export class BunHerdrClient implements HerdrClient {
 
   async promptAgent(name: string, prompt: string): Promise<void> {
     await this.runOrThrow(["agent", "prompt", name, prompt])
+  }
+
+  async interruptAgent(name: string): Promise<void> {
+    await this.runOrThrow(["agent", "send-keys", name, "ctrl+c"])
+  }
+
+  async isAgentPresent(name: string): Promise<boolean> {
+    const args = ["agent", "list"]
+    const json = await this.runJson(args)
+    const result = isRecord(json) ? json.result : undefined
+    const agents = isRecord(result) && Array.isArray(result.agents) ? result.agents : undefined
+    if (!agents) {
+      throw new HerdrCommandError(
+        "herdr agent list response is missing its agents array.",
+        args,
+        "",
+        0,
+      )
+    }
+    return agents.some((agent) => isRecord(agent) && agent.name === name)
   }
 
   async getAgentStatus(name: string): Promise<AgentStatus> {

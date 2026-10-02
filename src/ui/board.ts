@@ -7,24 +7,35 @@ import {
   type KeyEvent,
 } from "@opentui/core"
 import type { TaskService } from "../app/task-service.ts"
+import type { ProjectService } from "../app/project-service.ts"
+import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
-import { SECTION_ORDER, TaskListView, type BoardSection, type TaskRow } from "./task-list.ts"
+import { TaskListView, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
+import { ProjectPickerDialog } from "./project-picker.ts"
+import { taskActionForKey } from "./board-keymap.ts"
+import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
+import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
+import type { Project } from "../domain/project.ts"
 
 export interface BoardOptions {
   renderer: CliRenderer
+  repositoryContext?: string
   taskService: TaskService
+  projectService: ProjectService
+  taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
+  clipboard: ClipboardClient
   logger: Logger
   onQuit: () => void
 }
 
-type Modal = "form" | "details" | "confirm" | "help" | null
+type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | null
 
-const FOOTER = "↑↓ Navigate  Enter Open  a Start  n New  e Edit  d Done  x Delete  r Refresh  ? Help  q Quit"
+const FOOTER = "↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit"
 
 const HELP_TEXT = [
   "Keyboard",
@@ -32,11 +43,14 @@ const HELP_TEXT = [
   "↑ / k    previous task",
   "↓ / j    next task",
   "Enter    open task or workspace",
+  "v        view full task content",
   "n        new task",
   "e        edit task",
   "a        start task",
-  "d        mark done",
-  "x        delete task",
+  "h        hold / release task",
+  "c        cancel task and clean its execution",
+  "d        delete task",
+  "D        mark done",
   "r        refresh",
   "?        help",
   "q / Esc  quit",
@@ -49,13 +63,18 @@ function errorMessage(error: unknown): string {
 export class Board extends BoxRenderable {
   private readonly renderer: CliRenderer
   private readonly taskService: TaskService
+  private readonly projectService: ProjectService
+  private readonly taskWorkflowService: TaskWorkflowService
   private readonly executionService: ExecutionService
+  private readonly clipboard: ClipboardClient
   private readonly logger: Logger
   private readonly onQuit: () => void
+  private readonly repositoryContext: string | undefined
   private readonly view: TaskListView
   private readonly sections: ScrollBoxRenderable
   private readonly status: TextRenderable
   private readonly form: TaskFormDialog
+  private readonly projectPicker: ProjectPickerDialog
   private readonly details: TaskDetailsDialog
   private readonly confirm: ConfirmationDialog
   private readonly help: BoxRenderable
@@ -76,10 +95,14 @@ export class Board extends BoxRenderable {
 
     this.renderer = options.renderer
     this.taskService = options.taskService
+    this.projectService = options.projectService
+    this.taskWorkflowService = options.taskWorkflowService
     this.executionService = options.executionService
+    this.clipboard = options.clipboard
     this.logger = options.logger
     this.onQuit = options.onQuit
-    this.view = new TaskListView(options.taskService)
+    this.repositoryContext = options.repositoryContext
+    this.view = new TaskListView(options.taskService, options.projectService)
 
     this.add(
       new TextRenderable(this.renderer, {
@@ -115,7 +138,8 @@ export class Board extends BoxRenderable {
     )
 
     this.form = new TaskFormDialog(this.renderer)
-    this.details = new TaskDetailsDialog(this.renderer)
+    this.projectPicker = new ProjectPickerDialog(this.renderer)
+    this.details = new TaskDetailsDialog(this.renderer, this.clipboard)
     this.confirm = new ConfirmationDialog(this.renderer)
     this.help = new BoxRenderable(this.renderer, {
       id: "board-help",
@@ -135,6 +159,7 @@ export class Board extends BoxRenderable {
 
     this.add(this.help)
     this.add(this.form)
+    this.add(this.projectPicker)
     this.add(this.details)
     this.add(this.confirm)
 
@@ -152,8 +177,12 @@ export class Board extends BoxRenderable {
     this.status.content = message
   }
 
-  refresh(): boolean {
-    this.view.refresh()
+  openNewTask(): void {
+    this.beginNewTask("host-action")
+  }
+
+  refresh(availability?: ReadonlyMap<string, boolean>): boolean {
+    this.view.refresh(availability)
     const signature = this.view.signature()
     if (signature === this.signature) return false
     this.signature = signature
@@ -166,28 +195,37 @@ export class Board extends BoxRenderable {
       this.sections.remove(child)
     }
 
-    for (const section of SECTION_ORDER) {
-      this.sections.add(this.sectionHeader(section))
-      for (const row of this.view.getRows()) {
-        if (row.section === section) {
-          this.sections.add(this.rowRenderable(row))
-        }
+    for (const [index, group] of this.view.getProjectGroups().entries()) {
+      this.sections.add(this.projectHeader(group, index))
+      if (group.rows.length === 0) {
+        this.sections.add(
+          new TextRenderable(this.renderer, {
+            id: `project-empty-${index}`,
+            content: "  No tasks",
+            fg: "#888888",
+          }),
+        )
+      }
+      for (const row of group.rows) {
+        this.sections.add(this.rowRenderable(row))
       }
     }
 
     const selected = this.view.getSelectedRow()
     if (selected) {
-      const id = `row-${selected.task.id}`
+      const id = this.view.renderableId(selected)
       if (this.sections.getRenderable(id)) {
         this.sections.scrollChildIntoView(id)
       }
     }
   }
 
-  private sectionHeader(section: BoardSection): TextRenderable {
+  private projectHeader(group: ProjectTaskGroup, index: number): TextRenderable {
     return new TextRenderable(this.renderer, {
-      id: `section-${section}`,
-      content: section,
+      id: `project-${index}`,
+      content:
+        `PROJECT ${group.name}  ${group.repository}` +
+        (group.available === false ? "  [unavailable]" : ""),
       attributes: TextAttributes.BOLD,
     })
   }
@@ -195,13 +233,20 @@ export class Board extends BoxRenderable {
   private rowRenderable(row: TaskRow): TextRenderable {
     const selected = this.view.isSelected(row)
     return new TextRenderable(this.renderer, {
-      id: `row-${row.task.id}`,
+      id: this.view.renderableId(row),
       content: this.view.line(row),
       attributes: selected ? TextAttributes.INVERSE : TextAttributes.NONE,
     })
   }
 
   private handleKey(key: KeyEvent): void {
+    if (this.modal === "project-picker") {
+      if (this.projectPicker.handleKey(key)) {
+        key.stopPropagation()
+        key.preventDefault()
+      }
+      return
+    }
     if (this.modal === "form") {
       if (this.form.handleKey(key)) {
         key.stopPropagation()
@@ -241,6 +286,20 @@ export class Board extends BoxRenderable {
   }
 
   private handleBoardKey(key: KeyEvent): void {
+    const taskAction = taskActionForKey(key.name, key.shift)
+    if (taskAction === "delete") {
+      this.deleteSelected()
+      key.stopPropagation()
+      key.preventDefault()
+      return
+    }
+    if (taskAction === "done") {
+      this.markSelectedDone()
+      key.stopPropagation()
+      key.preventDefault()
+      return
+    }
+
     switch (key.name) {
       case "up":
       case "k":
@@ -253,8 +312,11 @@ export class Board extends BoxRenderable {
       case "return":
         this.openSelected()
         break
+      case "v":
+        this.viewSelected()
+        break
       case "n":
-        this.newTask()
+        this.beginNewTask("dashboard")
         break
       case "e":
         this.editSelected()
@@ -262,11 +324,11 @@ export class Board extends BoxRenderable {
       case "a":
         this.startSelected()
         break
-      case "d":
-        this.markSelectedDone()
+      case "h":
+        this.toggleHoldSelected()
         break
-      case "x":
-        this.deleteSelected()
+      case "c":
+        this.cancelSelected()
         break
       case "r":
         this.refreshNow()
@@ -290,10 +352,52 @@ export class Board extends BoxRenderable {
     if (this.view.move(delta)) this.renderRows()
   }
 
-  private newTask(): void {
+  private beginNewTask(source: NewTaskSource): void {
+    const repositoryContext = repositoryContextForNewTask(source, this.repositoryContext)
+    if (repositoryContext !== undefined) {
+      void this.openNewTaskForm(repositoryContext)
+      return
+    }
+
+    this.chooseProject()
+  }
+
+  private chooseProject(): void {
+    this.setStatus("Loading projects...")
+    void this.projectService
+      .getProjectAvailability()
+      .then((availability) => {
+        this.modal = "project-picker"
+        return this.projectPicker.open(this.projectService.listProjects(), availability)
+      })
+      .then((repository) => {
+        this.modal = null
+        if (repository === undefined) {
+          this.refresh()
+          return
+        }
+        return this.openNewTaskForm(repository)
+      })
+      .catch((error: unknown) => {
+        this.modal = null
+        this.setStatus(errorMessage(error))
+        this.refresh()
+      })
+  }
+
+  private async openNewTaskForm(repositoryPath: string): Promise<void> {
+    let project: Project
+    try {
+      project = await this.projectService.resolveProject(repositoryPath)
+    } catch (error) {
+      this.setStatus(errorMessage(error))
+      this.refresh()
+      return
+    }
+
     this.modal = "form"
     void this.form
-      .open({ heading: "New Task", title: "", description: "" })
+      .open({ heading: `New Task · ${project.name}`, title: "", description: "" })
       .then(async (result) => {
         this.modal = null
         if (!result) {
@@ -301,8 +405,12 @@ export class Board extends BoxRenderable {
           return
         }
         try {
-          const task = await this.taskService.createTask(result)
-          this.setStatus(`Created ${task.id}.`)
+          const outcome = await this.taskWorkflowService.createAndStart(project.repository, result)
+          if (outcome.error) {
+            this.setStatus(`Created ${outcome.task.id}; start failed: ${outcome.error}`)
+          } else {
+            this.setStatus(`Started ${outcome.task.id}.`)
+          }
         } catch (error) {
           this.setStatus(errorMessage(error))
         }
@@ -313,7 +421,7 @@ export class Board extends BoxRenderable {
   private editSelected(): void {
     const row = this.view.getSelectedRow()
     if (!row) return
-    if (row.task.status === "running" || row.task.status === "blocked") {
+    if (row.task.status === "in_progress" || row.task.status === "on_hold") {
       this.setStatus(`Cannot edit ${row.task.id} while it is ${row.task.status}.`)
       return
     }
@@ -327,7 +435,7 @@ export class Board extends BoxRenderable {
           return
         }
         try {
-          await this.taskService.updateTask(row.task.id, result)
+          await this.taskService.updateTask(row.task.repository, row.task.id, result)
           this.setStatus(`Updated ${row.task.id}.`)
         } catch (error) {
           this.setStatus(errorMessage(error))
@@ -340,18 +448,21 @@ export class Board extends BoxRenderable {
     const row = this.view.getSelectedRow()
     if (!row) return
     const task = row.task
-    if (task.status !== "todo" && task.status !== "failed") {
+    if (task.status !== "pending" && task.status !== "in_progress") {
       this.setStatus(`Cannot start ${task.id} while it is ${task.status}.`)
       return
     }
-    if (this.executionService.getActiveExecution(task.id) || this.executionService.isStarting(task.id)) {
+    if (
+      this.executionService.getActiveExecution(task.id, task.repository) ||
+      this.executionService.isStarting(task.id, task.repository)
+    ) {
       this.setStatus(`${task.id} is already starting or active.`)
       return
     }
 
     this.setStatus(`Starting ${task.id}...`)
     void this.executionService
-      .start(task.id)
+      .start(task.id, task.repository)
       .then(() => {
         this.setStatus(`Started ${task.id}.`)
         this.refresh()
@@ -371,12 +482,12 @@ export class Board extends BoxRenderable {
       this.setStatus(`${row.task.id} is already done.`)
       return
     }
-    if (this.executionService.getActiveExecution(row.task.id)) {
+    if (this.executionService.getActiveExecution(row.task.id, row.task.repository)) {
       this.setStatus(`Cannot mark ${row.task.id} done while it is active.`)
       return
     }
     void this.taskService
-      .markDone(row.task.id)
+      .markDone(row.task.repository, row.task.id)
       .then(() => {
         this.setStatus(`Marked ${row.task.id} done.`)
         this.refresh()
@@ -386,13 +497,81 @@ export class Board extends BoxRenderable {
       })
   }
 
+  private toggleHoldSelected(): void {
+    const row = this.view.getSelectedRow()
+    if (!row) return
+    const { repository, id, status } = row.task
+    const update = status === "on_hold"
+      ? this.taskService.releaseHold(repository, id)
+      : status === "pending" || status === "in_progress"
+        ? this.taskService.markOnHold(repository, id)
+        : undefined
+    if (update === undefined) {
+      this.setStatus(`Cannot change hold state while ${id} is ${status}.`)
+      return
+    }
+
+    void update
+      .then((task) => {
+        this.setStatus(task.status === "on_hold" ? `Placed ${id} On Hold.` : `Released ${id} from On Hold.`)
+        this.refresh()
+      })
+      .catch((error: unknown) => this.setStatus(errorMessage(error)))
+  }
+
+  private cancelSelected(): void {
+    const row = this.view.getSelectedRow()
+    if (!row) return
+    const task = row.task
+    if (task.status === "done") {
+      this.setStatus(`Done task ${task.id} cannot be cancelled.`)
+      return
+    }
+
+    this.modal = "confirm"
+    void this.confirm
+      .open(`Cancel ${task.id} "${task.title}"? Its agent will be stopped and its task workspace closed.`)
+      .then(async (confirmed) => {
+        this.modal = null
+        if (!confirmed) {
+          this.refresh()
+          return
+        }
+
+        this.setStatus(`Cancelling ${task.id}...`)
+        try {
+          const result = await this.taskWorkflowService.cancel(
+            task.repository,
+            task.id,
+            async (worktreePath) => {
+              this.modal = "confirm"
+              const remove = await this.confirm.open(
+                `Worktree has uncommitted changes. Permanently remove ${worktreePath}? The branch will be retained.`,
+              )
+              this.modal = null
+              return remove
+            },
+          )
+          this.setStatus(
+            result.cleanupState === "complete"
+              ? `Cancelled ${task.id}; worktree removed and branch retained.`
+              : result.message ?? `Cancelled ${task.id}; cleanup needs attention.`,
+          )
+        } catch (error) {
+          this.setStatus(errorMessage(error))
+        }
+        this.refresh()
+      })
+  }
+
   private deleteSelected(): void {
     const row = this.view.getSelectedRow()
     if (!row) return
-    if (this.taskService.hasExecutions(row.task.id)) {
-      this.setStatus(`Cannot delete ${row.task.id}: it has an execution.`)
+    if (this.executionService.getActiveExecution(row.task.id, row.task.repository)) {
+      this.setStatus(`Cannot delete ${row.task.id} while it is active.`)
       return
     }
+    const hasRun = this.taskService.hasExecutions(row.task.repository, row.task.id)
     this.modal = "confirm"
     void this.confirm.open(`Delete ${row.task.id} "${row.task.title}"?`).then(async (confirmed) => {
       this.modal = null
@@ -401,8 +580,12 @@ export class Board extends BoxRenderable {
         return
       }
       try {
-        await this.taskService.deleteTask(row.task.id)
-        this.setStatus(`Deleted ${row.task.id}.`)
+        await this.taskService.deleteTask(row.task.repository, row.task.id)
+        this.setStatus(
+          hasRun
+            ? `Deleted ${row.task.id}. Any worktree or branch it created was left on disk.`
+            : `Deleted ${row.task.id}.`,
+        )
       } catch (error) {
         this.setStatus(errorMessage(error))
       }
@@ -413,14 +596,22 @@ export class Board extends BoxRenderable {
   private openSelected(): void {
     const row = this.view.getSelectedRow()
     if (!row) return
-    const execution = this.executionService.getExecutionForTask(row.task.id)
-    if (execution && execution.workspaceId !== "") {
-      void this.executionService.open(row.task.id).catch((error: unknown) => {
+    const execution = this.executionService.getExecutionForTask(row.task.id, row.task.repository)
+    if (execution) {
+      void this.executionService.open(row.task.id, row.task.repository).catch((error: unknown) => {
         this.logger.error("ui.open.failed", { taskId: row.task.id }, error)
         this.setStatus(`Failed to open ${row.task.id}: ${errorMessage(error)}`)
       })
       return
     }
+    this.modal = "details"
+    this.details.open(row.task, execution)
+  }
+
+  private viewSelected(): void {
+    const row = this.view.getSelectedRow()
+    if (!row) return
+    const execution = this.executionService.getExecutionForTask(row.task.id, row.task.repository)
     this.modal = "details"
     this.details.open(row.task, execution)
   }

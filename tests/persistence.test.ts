@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { TaskExecution } from "../src/domain/execution.ts"
+import type { Project } from "../src/domain/project.ts"
 import type { Task } from "../src/domain/task.ts"
 import {
   CorruptStateError,
@@ -30,12 +31,22 @@ function statePath(): string {
   return join(stateDir, "tasks.json")
 }
 
+function makeProject(repository: string): Project {
+  return {
+    repository,
+    name: repository.split("/").filter(Boolean).at(-1) ?? repository,
+    baseBranch: "main",
+    createdAt: "2024-01-01T00:00:00.000Z",
+  }
+}
+
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
     id,
+    repository: "/repo",
     title: `Task ${id}`,
     description: "description",
-    status: "todo",
+    status: "pending",
     createdAt: "2024-01-01T00:00:00.000Z",
     updatedAt: "2024-01-01T00:00:00.000Z",
     ...overrides,
@@ -49,6 +60,7 @@ function makeExecution(
 ): TaskExecution {
   return {
     id,
+    repository: "/repo",
     taskId,
     status: "running",
     branch: `agent/${taskId.toLowerCase()}`,
@@ -70,27 +82,55 @@ describe("JsonTaskRepository", () => {
     expect(repository.listExecutions()).toEqual([])
     expect(repository.snapshot()).toEqual({
       version: PERSISTENCE_VERSION,
+      projects: [],
       tasks: [],
       executions: [],
     })
     expect(existsSync(statePath())).toBe(false)
   })
 
-  test("round-trips tasks and executions through disk", async () => {
+  test("round-trips projects, tasks, and executions through disk", async () => {
+    const project = makeProject("/repo")
     const task = makeTask("TASK-001")
     const execution = makeExecution("exec-1", task.id)
 
     const first = new JsonTaskRepository(stateDir)
     await first.load()
+    await first.upsertProject(project)
     await first.upsertTask(task)
     await first.upsertExecution(execution)
 
     const second = new JsonTaskRepository(stateDir)
     await second.load()
+    expect(second.listProjects()).toEqual([project])
     expect(second.listTasks()).toEqual([task])
     expect(second.listExecutions()).toEqual([execution])
-    expect(second.getTask("TASK-001")).toEqual(task)
+    expect(second.getTask("/repo", "TASK-001")).toEqual(task)
     expect(second.getExecution("exec-1")).toEqual(execution)
+  })
+
+  test("concurrent repository instances preserve each other's writes", async () => {
+    const first = new JsonTaskRepository(stateDir)
+    const second = new JsonTaskRepository(stateDir)
+    await Promise.all([first.load(), second.load()])
+
+    await Promise.all([
+      first.upsertProject(makeProject("/missing/repo-a")),
+      second.upsertProject(makeProject("/missing/repo-b")),
+      first.upsertTask(makeTask("TASK-001", { repository: "/missing/repo-a" })),
+      second.upsertTask(makeTask("TASK-001", { repository: "/missing/repo-b" })),
+    ])
+
+    const reloaded = new JsonTaskRepository(stateDir)
+    await reloaded.load()
+    expect(reloaded.listProjects().map((project) => project.repository).sort()).toEqual([
+      "/missing/repo-a",
+      "/missing/repo-b",
+    ])
+    expect(reloaded.listTasks().map((task) => task.repository).sort()).toEqual([
+      "/missing/repo-a",
+      "/missing/repo-b",
+    ])
   })
 
   test("upsert replaces entries by id", async () => {
@@ -100,7 +140,7 @@ describe("JsonTaskRepository", () => {
     await repository.upsertTask(makeTask("TASK-001", { title: "Old" }))
     await repository.upsertTask(makeTask("TASK-001", { title: "New" }))
     expect(repository.listTasks()).toHaveLength(1)
-    expect(repository.getTask("TASK-001")?.title).toBe("New")
+    expect(repository.getTask("/repo", "TASK-001")?.title).toBe("New")
 
     await repository.upsertExecution(
       makeExecution("exec-1", "TASK-001", { status: "starting" }),
@@ -124,13 +164,13 @@ describe("JsonTaskRepository", () => {
     if (snapTask) snapTask.title = "Mutated"
     if (snapExecution) snapExecution.agent.name = "Mutated"
 
-    expect(repository.getTask("TASK-001")?.title).toBe("Task TASK-001")
+    expect(repository.getTask("/repo", "TASK-001")?.title).toBe("Task TASK-001")
     expect(repository.getExecution("exec-1")?.agent.name).toBe("agent-exec-1")
 
     const listed = repository.listTasks()
     const listedTask = listed[0]
     if (listedTask) listedTask.title = "Mutated again"
-    expect(repository.getTask("TASK-001")?.title).toBe("Task TASK-001")
+    expect(repository.getTask("/repo", "TASK-001")?.title).toBe("Task TASK-001")
   })
 
   test("writes atomically and leaves no temporary file", async () => {
@@ -222,16 +262,57 @@ describe("JsonTaskRepository", () => {
       }),
     )
 
-    expect(repository.getActiveExecutionForTask("TASK-001")?.id).toBe(
+    expect(repository.getActiveExecutionForTask("/repo", "TASK-001")?.id).toBe(
       "exec-new-active",
     )
-    expect(repository.getLatestExecutionForTask("TASK-001")?.id).toBe(
+    expect(repository.getLatestExecutionForTask("/repo", "TASK-001")?.id).toBe(
       "exec-new-active",
     )
-    expect(repository.getActiveExecutionForTask("TASK-002")?.id).toBe(
+    expect(repository.getActiveExecutionForTask("/repo", "TASK-002")?.id).toBe(
       "exec-other-task",
     )
-    expect(repository.getActiveExecutionForTask("TASK-003")).toBeUndefined()
+    expect(repository.getActiveExecutionForTask("/repo", "TASK-003")).toBeUndefined()
+  })
+
+  test("scopes duplicate task ids by repository and keeps task and agent states separate", async () => {
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+
+    await repository.upsertTask(
+      makeTask("TASK-001", {
+        repository: "/repo-a",
+        status: "on_hold",
+        resumeStatus: "in_progress",
+      }),
+    )
+    await repository.upsertTask(
+      makeTask("TASK-001", { repository: "/repo-b", status: "in_progress" }),
+    )
+    await repository.upsertExecution(
+      makeExecution("exec-a", "TASK-001", {
+        repository: "/repo-a",
+        status: "idle",
+        createdAt: "2024-01-01T00:00:00.000Z",
+      }),
+    )
+    await repository.upsertExecution(
+      makeExecution("exec-b", "TASK-001", {
+        repository: "/repo-b",
+        status: "running",
+        createdAt: "2024-01-02T00:00:00.000Z",
+      }),
+    )
+
+    expect(repository.getLatestExecutionForTask("/repo-a", "TASK-001")?.id).toBe(
+      "exec-a",
+    )
+    expect(repository.getLatestExecutionForTask("/repo-b", "TASK-001")?.id).toBe(
+      "exec-b",
+    )
+    expect(repository.getTask("/repo-a", "TASK-001")?.status).toBe("on_hold")
+    expect(repository.getLatestExecutionForTask("/repo-a", "TASK-001")?.status).toBe(
+      "idle",
+    )
   })
 
   test("breaks createdAt ties by array order", async () => {
@@ -246,7 +327,7 @@ describe("JsonTaskRepository", () => {
       makeExecution("exec-second", "TASK-001", { status: "running", createdAt: same }),
     )
 
-    expect(repository.getActiveExecutionForTask("TASK-001")?.id).toBe("exec-second")
+    expect(repository.getActiveExecutionForTask("/repo", "TASK-001")?.id).toBe("exec-second")
   })
 
   test("deleteTask removes only the task and keeps executions", async () => {
@@ -255,9 +336,9 @@ describe("JsonTaskRepository", () => {
     await repository.upsertTask(makeTask("TASK-001"))
     await repository.upsertExecution(makeExecution("exec-1", "TASK-001"))
 
-    await repository.deleteTask("TASK-001")
+    await repository.deleteTask("/repo", "TASK-001")
 
-    expect(repository.getTask("TASK-001")).toBeUndefined()
+    expect(repository.getTask("/repo", "TASK-001")).toBeUndefined()
     expect(repository.listExecutions()).toHaveLength(1)
     expect(repository.getExecution("exec-1")?.taskId).toBe("TASK-001")
   })
@@ -266,6 +347,6 @@ describe("JsonTaskRepository", () => {
     const repository = new JsonTaskRepository(stateDir)
     expect(repository.listTasks()).toEqual([])
     expect(repository.listExecutions()).toEqual([])
-    expect(repository.getTask("TASK-001")).toBeUndefined()
+    expect(repository.getTask("/repo", "TASK-001")).toBeUndefined()
   })
 })

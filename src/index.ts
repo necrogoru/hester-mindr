@@ -1,18 +1,24 @@
 import { join } from "node:path"
 import { BunGitClient } from "./infrastructure/git/git-client.ts"
 import { BunHerdrClient } from "./infrastructure/herdr/herdr-client.ts"
-import { OpenCodeAdapter } from "./infrastructure/agents/opencode-adapter.ts"
+import { ClaudeAdapter } from "./infrastructure/agents/claude-adapter.ts"
 import { JsonTaskRepository } from "./infrastructure/persistence/json-task-repository.ts"
 import { JsonlLogger } from "./infrastructure/logging/logger.ts"
+import { SystemClipboardClient } from "./infrastructure/clipboard/clipboard-client.ts"
 import {
   configFilePath,
   loadConfig,
   resolveConfigDir,
+  resolveLegacyStateDir,
   resolveStateDir,
   type AppConfig,
 } from "./config/config.ts"
 import { TaskService } from "./app/task-service.ts"
+import { ProjectService } from "./app/project-service.ts"
+import { TaskWorkflowService } from "./app/task-workflow-service.ts"
 import { ExecutionService } from "./app/execution-service.ts"
+import { resolveSessionRepository } from "./app/repository-resolver.ts"
+import { resolvePluginRepositoryContext } from "./app/herdr-plugin-context.ts"
 import { HesterMindrApp } from "./ui/app.ts"
 
 function fail(error: unknown): never {
@@ -42,22 +48,53 @@ async function main(): Promise<void> {
   const stateDir = resolveStateDir()
   const configPath = configFilePath(configDir)
 
-  const config = loadConfigOrFail(configDir)
-
-  const repository = new JsonTaskRepository(stateDir)
-  await loadRepository(repository)
+  const loadedConfig = loadConfigOrFail(configDir)
 
   const git = new BunGitClient()
+  const inHerdr = process.env.HERDR_ENV === "1"
+  const invocationDirectory = inHerdr
+    ? resolvePluginRepositoryContext(process.env.HERDR_PLUGIN_CONTEXT_JSON)
+    : process.cwd()
+  const resolution = invocationDirectory === undefined
+    ? { repository: loadedConfig.repository, source: "config" as const }
+    : await resolveSessionRepository(git, invocationDirectory, loadedConfig.repository)
+  const config: AppConfig = { ...loadedConfig, repository: resolution.repository }
+  const repositoryContext =
+    invocationDirectory !== undefined && resolution.source === "detected"
+      ? resolution.repository
+      : undefined
+
+  const repository = new JsonTaskRepository(stateDir, resolveLegacyStateDir())
+  await loadRepository(repository)
+
   const herdr = new BunHerdrClient()
-  const agents = new OpenCodeAdapter(herdr)
+  const agents = new ClaudeAdapter(herdr)
+  const clipboard = new SystemClipboardClient()
   const logger = new JsonlLogger(join(stateDir, "logs"))
+  for (const warning of repository.listMigrationWarnings()) {
+    logger.info("state.migration.warning", { warning })
+  }
+  logger.info("repository.resolved", {
+    repository: config.repository,
+    source: resolution.source,
+  })
   const taskService = new TaskService(repository)
+  const projectService = new ProjectService(repository, git, config)
   const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
+  const taskWorkflowService = new TaskWorkflowService(projectService, taskService, executionService)
 
   await new HesterMindrApp({
     taskService,
+    projectService,
+    taskWorkflowService,
     executionService,
+    clipboard,
     config,
+    repositoryContext,
+    initialAction:
+      process.env.HERDR_PLUGIN_ENTRYPOINT_ID === "new-task" || process.argv.includes("--new-task")
+        ? "new-task"
+        : undefined,
     logger,
     configPath,
     stateDir,

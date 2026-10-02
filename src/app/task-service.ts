@@ -31,30 +31,37 @@ export class TaskService {
     return this.repository.listTasks()
   }
 
-  getTask(id: string): Task | undefined {
-    return this.repository.getTask(id)
+  listTasksForRepository(repository: string): Task[] {
+    return this.repository.listTasksForRepository(repository)
   }
 
-  getLatestExecution(taskId: string): TaskExecution | undefined {
-    return this.repository.getLatestExecutionForTask(taskId)
+  getTask(repository: string, id: string): Task | undefined {
+    return this.repository.getTask(repository, id)
   }
 
-  getActiveExecution(taskId: string): TaskExecution | undefined {
-    return this.repository.getActiveExecutionForTask(taskId)
+  getLatestExecution(repository: string, taskId: string): TaskExecution | undefined {
+    return this.repository.getLatestExecutionForTask(repository, taskId)
   }
 
-  hasExecutions(taskId: string): boolean {
-    return this.repository.listExecutions().some((execution) => execution.taskId === taskId)
+  getActiveExecution(repository: string, taskId: string): TaskExecution | undefined {
+    return this.repository.getActiveExecutionForTask(repository, taskId)
   }
 
-  async createTask(input: TaskInput): Promise<Task> {
+  hasExecutions(repository: string, taskId: string): boolean {
+    return this.repository
+      .listExecutions()
+      .some((execution) => execution.repository === repository && execution.taskId === taskId)
+  }
+
+  async createTask(repository: string, input: TaskInput): Promise<Task> {
     const { title, description } = validateInput(input)
     const timestamp = this.now().toISOString()
     const task: Task = {
-      id: this.allocateId(),
+      id: this.allocateId(repository),
+      repository,
       title,
       description,
-      status: "todo",
+      status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
     }
@@ -62,8 +69,8 @@ export class TaskService {
     return task
   }
 
-  async updateTask(id: string, input: TaskInput): Promise<Task> {
-    const existing = this.repository.getTask(id)
+  async updateTask(repository: string, id: string, input: TaskInput): Promise<Task> {
+    const existing = this.repository.getTask(repository, id)
     if (!existing) throw new TaskNotFoundError(id)
 
     const { title, description } = validateInput(input)
@@ -77,22 +84,27 @@ export class TaskService {
     return updated
   }
 
-  async deleteTask(id: string): Promise<void> {
-    const existing = this.repository.getTask(id)
+  /**
+   * Removes the task from the board. Finished executions are kept as history and
+   * their worktrees and branches are left on disk; only an active execution blocks
+   * deletion, so a live agent is never orphaned.
+   */
+  async deleteTask(repository: string, id: string): Promise<void> {
+    const existing = this.repository.getTask(repository, id)
     if (!existing) throw new TaskNotFoundError(id)
-    if (this.hasExecutions(id)) {
+    if (this.repository.getActiveExecutionForTask(repository, id)) {
       throw new TaskValidationError(
-        `Task ${id} has an execution and cannot be deleted. Mark it done instead.`,
+        `Task ${id} has an active execution. Stop the agent before deleting it.`,
       )
     }
-    await this.repository.deleteTask(id)
+    await this.repository.deleteTask(repository, id)
   }
 
-  async markDone(id: string): Promise<Task> {
-    const existing = this.repository.getTask(id)
+  async markDone(repository: string, id: string): Promise<Task> {
+    const existing = this.repository.getTask(repository, id)
     if (!existing) throw new TaskNotFoundError(id)
 
-    const active = this.repository.getActiveExecutionForTask(id)
+    const active = this.repository.getActiveExecutionForTask(repository, id)
     if (active) {
       throw new TaskValidationError(
         `Task ${id} has an active execution. Stop the agent before marking it done.`,
@@ -103,6 +115,7 @@ export class TaskService {
     const updated: Task = {
       ...existing,
       status: "done",
+      resumeStatus: undefined,
       activeExecutionId: undefined,
       completedAt: timestamp,
       updatedAt: timestamp,
@@ -111,10 +124,72 @@ export class TaskService {
     return updated
   }
 
-  private allocateId(): string {
+  async markOnHold(repository: string, id: string): Promise<Task> {
+    const existing = this.repository.getTask(repository, id)
+    if (!existing) throw new TaskNotFoundError(id)
+    if (existing.status === "on_hold") return existing
+    if (existing.status === "done" || existing.status === "cancelled") {
+      throw new TaskValidationError(`Task ${id} cannot be put on hold while it is ${existing.status}.`)
+    }
+
+    const updated: Task = {
+      ...existing,
+      status: "on_hold",
+      resumeStatus: existing.status === "in_progress" ? "in_progress" : "pending",
+      updatedAt: this.now().toISOString(),
+    }
+    await this.repository.upsertTask(updated)
+    return updated
+  }
+
+  async releaseHold(repository: string, id: string): Promise<Task> {
+    const existing = this.repository.getTask(repository, id)
+    if (!existing) throw new TaskNotFoundError(id)
+    if (existing.status !== "on_hold") {
+      throw new TaskValidationError(`Task ${id} is not On Hold.`)
+    }
+
+    const updated: Task = {
+      ...existing,
+      status: existing.resumeStatus ?? "pending",
+      resumeStatus: undefined,
+      updatedAt: this.now().toISOString(),
+    }
+    await this.repository.upsertTask(updated)
+    return updated
+  }
+
+  async markCancelled(repository: string, id: string): Promise<Task> {
+    const existing = this.repository.getTask(repository, id)
+    if (!existing) throw new TaskNotFoundError(id)
+    if (existing.status === "done") {
+      throw new TaskValidationError(`Done task ${id} cannot be cancelled.`)
+    }
+    if (existing.status === "cancelled") return existing
+
+    const updated: Task = {
+      ...existing,
+      status: "cancelled",
+      resumeStatus: undefined,
+      updatedAt: this.now().toISOString(),
+    }
+    await this.repository.upsertTask(updated)
+    return updated
+  }
+
+  private allocateId(repository: string): string {
+    // Executions outlive deleted tasks, so their ids stay reserved: a new task must
+    // not inherit another task's execution history, branch, or worktree path.
+    const usedIds = [
+      ...this.repository.listTasksForRepository(repository).map((task) => task.id),
+      ...this.repository
+        .listExecutions()
+        .filter((execution) => execution.repository === repository)
+        .map((execution) => execution.taskId),
+    ]
     let max = 0
-    for (const task of this.repository.listTasks()) {
-      const match = /^TASK-(\d+)$/i.exec(task.id)
+    for (const id of usedIds) {
+      const match = /^TASK-(\d+)$/i.exec(id)
       if (match && match[1] !== undefined) {
         max = Math.max(max, Number.parseInt(match[1], 10))
       }

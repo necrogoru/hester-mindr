@@ -1,10 +1,14 @@
-export type TaskStatus = "todo" | "running" | "blocked" | "done" | "failed"
+export type TaskStatus = "pending" | "in_progress" | "on_hold" | "cancelled" | "done"
+
+export type ResumableTaskStatus = "pending" | "in_progress"
 
 export interface Task {
   id: string
+  repository: string
   title: string
   description: string
   status: TaskStatus
+  resumeStatus?: ResumableTaskStatus
 
   activeExecutionId?: string
 
@@ -14,13 +18,13 @@ export interface Task {
 }
 
 export const TASK_STATUSES: readonly TaskStatus[] = [
-  "todo",
-  "running",
-  "blocked",
+  "pending",
+  "in_progress",
+  "on_hold",
+  "cancelled",
   "done",
-  "failed",
 ]
 
 export function isActiveTaskStatus(status: TaskStatus): boolean {
-  return status === "running" || status === "blocked"
+  return status === "in_progress"
 }

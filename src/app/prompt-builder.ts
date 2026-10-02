@@ -1,3 +1,4 @@
+import { basename } from "node:path"
 import type { Task } from "../domain/task.ts"
 
 const MAX_SLUG_LENGTH = 48
@@ -19,20 +20,31 @@ export function taskKey(task: Pick<Task, "id">): string {
   return task.id.toLowerCase()
 }
 
-export function buildBranchName(task: Task): string {
-  return `agent/${taskKey(task)}-${slugify(task.title)}`
+export function buildBranchName(task: Task, suffix?: string): string {
+  const base = `agent/${taskKey(task)}-${slugify(task.title)}`
+  return suffix === undefined ? base : `${base}-${slugify(suffix, 8)}`
 }
 
-export function buildWorktreePath(worktreeDirectory: string, task: Task): string {
-  const separator = worktreeDirectory.endsWith("/") ? "" : "/"
-  return `${worktreeDirectory}${separator}${taskKey(task)}-${slugify(task.title)}`
+export function buildWorktreePath(
+  task: Pick<Task, "id" | "repository" | "title">,
+  suffix?: string,
+): string {
+  const repo = task.repository.replace(/\/+$/, "")
+  const base = `${taskKey(task)}-${slugify(task.title)}`
+  const name = suffix === undefined ? base : `${base}-${slugify(suffix, 8)}`
+  return `${repo}/.herdr/worktrees/${name}`
 }
 
 export function buildAgentName(task: Task, suffix: string): string {
-  const safeSuffix = slugify(suffix, 6)
-  const base = `agent-${taskKey(task)}`
-  const candidate = `${base}-${safeSuffix}`
-  return candidate.slice(0, MAX_AGENT_NAME_LENGTH).replace(/-+$/g, "")
+  const projectName = basename(task.repository) || "project"
+  const parts = [
+    "claude",
+    slugify(projectName, 4),
+    slugify(task.id, 8),
+    slugify(task.title, 4),
+    slugify(suffix, 6),
+  ]
+  return parts.join("-").slice(0, MAX_AGENT_NAME_LENGTH).replace(/-+$/g, "")
 }
 
 export function buildTaskPrompt(task: Task): string {
@@ -48,6 +60,30 @@ export function buildTaskPrompt(task: Task): string {
     "Working rules:",
     "- Work only inside this task's workspace.",
     "- Inspect the existing implementation before changing it.",
+    "- Do not modify unrelated code.",
+    "- Add or update tests where appropriate.",
+    "- Run relevant validation before finishing.",
+    "- Do not perform destructive Git operations.",
+  ].join("\n")
+}
+
+export function buildTaskResumePrompt(task: Task): string {
+  return [
+    `Continue the existing task execution for ${task.id}.`,
+    "",
+    "This is the same task worktree, not a new attempt.",
+    "Inspect the current worktree before making changes and continue from the existing work.",
+    "Do not discard or overwrite changes already present.",
+    "",
+    "Title:",
+    task.title,
+    "",
+    "Description:",
+    task.description,
+    "",
+    "Working rules:",
+    "- Work only inside this task's workspace.",
+    "- Inspect the existing implementation and worktree changes before editing.",
     "- Do not modify unrelated code.",
     "- Add or update tests where appropriate.",
     "- Run relevant validation before finishing.",

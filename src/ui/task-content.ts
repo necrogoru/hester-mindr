@@ -1,0 +1,88 @@
+import type { TaskExecution } from "../domain/execution.ts"
+import type { Task } from "../domain/task.ts"
+import { buildTaskPrompt } from "../app/prompt-builder.ts"
+
+export interface CopyOption {
+  key: string
+  label: string
+  text: string
+}
+
+export function formatTaskDetails(task: Task, execution: TaskExecution | undefined): string {
+  const lines: Array<string | undefined> = [
+    `ID: ${task.id}`,
+    `Repository: ${task.repository}`,
+    `Title: ${task.title}`,
+    `Status: ${task.status}`,
+    `Created: ${task.createdAt}`,
+    `Updated: ${task.updatedAt}`,
+    task.completedAt !== undefined ? `Completed: ${task.completedAt}` : undefined,
+    "",
+    "Description:",
+    task.description,
+  ]
+
+  if (execution) {
+    lines.push(
+      "",
+      "Execution:",
+      `  ID: ${execution.id}`,
+      `  Status: ${execution.status}`,
+      `  Branch: ${execution.branch}`,
+      `  Worktree: ${execution.worktreePath}`,
+      `  Worktree removed: ${execution.worktreeRemoved === true ? "yes" : "no"}`,
+      `  Workspace: ${execution.workspaceId !== "" ? execution.workspaceId : "(none)"}`,
+      `  Workspace closed: ${execution.workspaceClosed === true ? "yes" : "no"}`,
+      `  Pane: ${execution.paneId !== "" ? execution.paneId : "(none)"}`,
+      execution.harnessTabId !== undefined ? `  Harness tab: ${execution.harnessTabId}` : undefined,
+      execution.terminalTabId !== undefined ? `  Terminal tab: ${execution.terminalTabId}` : undefined,
+      execution.terminalPaneId !== undefined ? `  Terminal pane: ${execution.terminalPaneId}` : undefined,
+      `  Agent: ${execution.agent.kind} (${execution.agent.name})`,
+      `  Created: ${execution.createdAt}`,
+    )
+    if (execution.startedAt !== undefined) lines.push(`  Started: ${execution.startedAt}`)
+    if (execution.completedAt !== undefined) lines.push(`  Completed: ${execution.completedAt}`)
+    if (execution.error !== undefined && execution.error !== "") {
+      lines.push("", "Error:", execution.error)
+    }
+    if (execution.cleanupError !== undefined && execution.cleanupError !== "") {
+      lines.push("", "Cleanup:", execution.cleanupError)
+    }
+  } else {
+    lines.push("", "Execution:", "  (none)")
+  }
+
+  return lines.filter((line): line is string => line !== undefined).join("\n")
+}
+
+export function buildCopyOptions(
+  task: Task,
+  execution: TaskExecution | undefined,
+): CopyOption[] {
+  const options: CopyOption[] = [
+    { key: "c", label: "all", text: formatTaskDetails(task, execution) },
+    { key: "t", label: "title", text: task.title },
+    { key: "d", label: "description", text: task.description },
+    { key: "p", label: "prompt", text: buildTaskPrompt(task) },
+    { key: "r", label: "repository", text: task.repository },
+  ]
+
+  if (execution) {
+    options.push(
+      { key: "b", label: "branch", text: execution.branch },
+      { key: "w", label: "worktree", text: execution.worktreePath },
+    )
+    if (execution.workspaceId !== "") {
+      options.push({ key: "s", label: "workspace", text: execution.workspaceId })
+    }
+  }
+
+  return options
+}
+
+export function copyOptionForKey(
+  options: readonly CopyOption[],
+  key: string,
+): CopyOption | undefined {
+  return options.find((option) => option.key === key)
+}

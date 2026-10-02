@@ -22,7 +22,7 @@ External integrations:
 
 - Herdr CLI
 - Git CLI
-- OpenCode through Herdr agent automation
+- Claude Code through Herdr agent automation
 
 Persistence:
 
@@ -48,9 +48,10 @@ Use a layered architecture:
 ┌──────────────▼──────────────┐
 │      Application Layer      │
 │                             │
+│ ProjectService              │
 │ TaskService                 │
+│ TaskWorkflowService         │
 │ ExecutionService            │
-│ WorkspaceService            │
 └──────────────┬──────────────┘
                │
       ┌────────┴────────┐
@@ -81,11 +82,14 @@ hester-mindr/
 │   ├── index.ts
 │   │
 │   ├── app/
+│   │   ├── project-service.ts
 │   │   ├── task-service.ts
+│   │   ├── task-workflow-service.ts
 │   │   ├── execution-service.ts
 │   │   └── prompt-builder.ts
 │   │
 │   ├── domain/
+│   │   ├── project.ts
 │   │   ├── task.ts
 │   │   ├── execution.ts
 │   │   └── agent.ts
@@ -97,7 +101,7 @@ hester-mindr/
 │   │   │   └── herdr-client.ts
 │   │   ├── agents/
 │   │   │   ├── agent-adapter.ts
-│   │   │   └── opencode-adapter.ts
+│   │   │   └── claude-adapter.ts
 │   │   └── persistence/
 │   │       └── json-task-repository.ts
 │   │
@@ -128,17 +132,21 @@ Do not create generic abstractions until at least two concrete use cases require
 
 ```ts
 type TaskStatus =
-  | "todo"
-  | "running"
-  | "blocked"
+  | "pending"
+  | "in_progress"
+  | "on_hold"
+  | "cancelled"
   | "done"
-  | "failed"
+
+type ResumableTaskStatus = "pending" | "in_progress"
 
 interface Task {
   id: string
+  repository: string
   title: string
   description: string
   status: TaskStatus
+  resumeStatus?: ResumableTaskStatus
 
   activeExecutionId?: string
 
@@ -158,10 +166,15 @@ type ExecutionStatus =
   | "idle"
   | "done"
   | "failed"
+  | "cancelled"
+  | "stopped"
   | "unknown"
+
+type AgentKind = "opencode" | "claude"
 
 interface TaskExecution {
   id: string
+  repository: string
   taskId: string
 
   status: ExecutionStatus
@@ -173,13 +186,33 @@ interface TaskExecution {
   paneId: string
 
   agent: {
-    kind: "opencode"
+    kind: AgentKind
     name: string
   }
 
   createdAt: string
   startedAt?: string
   completedAt?: string
+  error?: string
+  harnessTabId?: string
+  terminalTabId?: string
+  terminalPaneId?: string
+  workspaceClosed?: boolean
+  worktreeRemoved?: boolean
+  cleanupError?: string
+}
+```
+
+`Project.repository` is the canonical repository root and project identity. A task is identified by
+`(repository, id)`, and each execution carries the same repository so duplicate per-project task IDs
+cannot collide.
+
+```ts
+interface Project {
+  repository: string
+  name: string
+  baseBranch: string
+  createdAt: string
 }
 ```
 
@@ -187,23 +220,26 @@ Tasks and executions should be separate entities even though the MVP permits onl
 
 ## 5. Persistence
 
-Use:
+Use a single versioned JSON store at:
 
 ```text
-$HERDR_PLUGIN_STATE_DIR/tasks.json
+~/hester-mindr/tasks.json
 ```
 
 The persisted document should be versioned:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "projects": [],
   "tasks": [],
   "executions": []
 }
 ```
 
-Writes MUST be atomic.
+Writes MUST be atomic and serialized across app processes. Each mutation acquires the state-file
+lock, reloads the latest document, applies the change, fsyncs a temporary file, and renames it into
+place so concurrent New Task and dashboard actions cannot overwrite each other.
 
 Preferred strategy:
 
@@ -219,7 +255,10 @@ rename
 tasks.json
 ```
 
-Corrupt persistence must produce a visible error rather than silently resetting the board.
+Corrupt persistence must produce a visible error rather than silently resetting the board. On first
+use, import the legacy version-1 `$HERDR_PLUGIN_STATE_DIR/tasks.json`, map its task statuses, and
+leave the source untouched. Ambiguous legacy executions remain unassigned and produce a migration
+warning rather than being attached to the wrong project.
 
 ## 6. Configuration
 
@@ -234,12 +273,35 @@ Example:
 ```json
 {
   "repository": "/path/to/project",
-  "baseBranch": "main",
-  "worktreeDirectory": "~/.local/share/herdr-hester-mindr/worktrees"
+  "baseBranch": "main"
 }
 ```
 
+The active repository is resolved from the New Task action's working directory
+(`git rev-parse --show-toplevel`) and canonicalized (symlinks resolved). When New Task is opened from
+the global dashboard without repository context, the user selects or registers a project first.
+Project records store a per-repository base branch, initially taken from the current branch when
+available and otherwise from the configured fallback.
+
+Tasks from different repositories coexist in the dashboard and are grouped by project. Task IDs are
+allocated per repository, and all task/execution queries use both repository and task ID.
+
+Deleting a task removes only the task record, and only when it has no active execution. Its
+executions stay as history, and their worktrees, branches, and workspaces are left untouched. Task
+IDs are allocated past every ID referenced by a task or an execution in the same repository, so a
+deleted task's ID is never reused and a new task cannot inherit its execution history, branch, or
+worktree path.
+
 Repository validation must occur before execution creation.
+
+Per-execution worktrees live inside the repository at:
+
+```text
+<repository>/.herdr/worktrees/<task-id>-<slug>-<attempt>
+```
+
+`.herdr/` is added to the repository's `.git/info/exclude` so worktrees never appear as untracked
+files.
 
 ## 7. Herdr Adapter
 
@@ -262,6 +324,14 @@ interface HerdrClient {
     label: string
   }): Promise<Workspace>
 
+  createTab(input: { workspaceId: string; cwd: string; label: string }): Promise<HerdrTab>
+
+  renameTab(tabId: string, label: string): Promise<void>
+
+  closeWorkspace(workspaceId: string): Promise<void>
+
+  workspaceExists(workspaceId: string): Promise<boolean>
+
   focusWorkspace(
     workspaceId: string
   ): Promise<void>
@@ -277,9 +347,18 @@ interface HerdrClient {
     prompt: string
   ): Promise<void>
 
+  interruptAgent(name: string): Promise<void>
+
+  isAgentPresent(name: string): Promise<boolean>
+
   getAgentStatus(
     name: string
   ): Promise<AgentStatus>
+}
+
+interface HerdrTab {
+  tabId: string
+  rootPaneId: string
 }
 ```
 
@@ -301,6 +380,12 @@ Required interface:
 interface GitClient {
   validateRepository(path: string): Promise<void>
 
+  resolveRepositoryRoot(
+    path: string
+  ): Promise<string | undefined>
+
+  getCurrentBranch(repository: string): Promise<string | undefined>
+
   branchExists(branch: string): Promise<boolean>
 
   createWorktree(input: {
@@ -310,29 +395,50 @@ interface GitClient {
     baseBranch: string
   }): Promise<void>
 
+  isWorktreeRegistered(
+    repository: string,
+    path: string,
+    expected?: { executionId: string; branch: string }
+  ): Promise<boolean>
+
+  removeWorktree(input: {
+    repository: string
+    path: string
+    executionId: string
+    branch: string
+    allowDirty: boolean
+  }): Promise<void>
+
   hasUncommittedChanges(
     worktree: string
   ): Promise<boolean>
 }
 ```
 
-Branch naming:
+`resolveRepositoryRoot` returns the canonical root of the repository containing `path`, or
+`undefined` when `path` is not inside a repository. Inside a linked worktree it returns the main
+repository root, so worktrees are never nested inside other worktrees.
+
+Branch and worktree naming:
 
 ```text
-agent/<task-id>-<slug>
+agent/<task-id>-<slug>-<attempt>
+<repository>/.herdr/worktrees/<task-id>-<slug>-<attempt>
 ```
 
 Example:
 
 ```text
-agent/task-004-fix-vehicle-timezone
+agent/task-004-fix-vehicle-timezone-000001
 ```
 
-The task title MUST be sanitized before becoming part of a branch or filesystem path.
+The attempt suffix is derived from the execution ID. The task title MUST be sanitized before
+becoming part of a branch or filesystem path. Every execution, including a retry, gets its own
+branch and worktree; a prior failed attempt is never reused.
 
 ## 9. Agent Abstraction
 
-Do not couple `ExecutionService` directly to OpenCode.
+Do not couple `ExecutionService` directly to Claude Code or another agent kind.
 
 Use:
 
@@ -354,16 +460,15 @@ MVP implementation:
 ```text
 AgentAdapter
      │
-     └── OpenCodeAdapter
+     └── ClaudeAdapter
 ```
 
-Future:
+Other Herdr-supported adapters can be added later:
 
 ```text
 AgentAdapter
-     ├── OpenCodeAdapter
-     ├── CodexAdapter
-     └── ClaudeAdapter
+     ├── ClaudeAdapter
+     └── Other Herdr adapters as needed
 ```
 
 However, because Herdr already abstracts agent kinds, these adapters should remain thin.
@@ -373,7 +478,7 @@ However, because Herdr already abstracts agent kinds, these adapters should rema
 Starting a task is the most critical application workflow.
 
 ```text
-startTask(taskId)
+createAndStartTask(project, input)
         │
         ▼
 validate task
@@ -391,13 +496,16 @@ generate branch
 create Git worktree
         │
         ▼
-create Herdr workspace
+create Herdr workspace at the worktree
+        │
+        ▼
+rename initial tab harness; create term tab
         │
         ▼
 persist execution
         │
         ▼
-start OpenCode
+start Claude Code in harness
         │
         ▼
 build task prompt
@@ -406,21 +514,22 @@ build task prompt
 send prompt
         │
         ▼
-execution = running
+execution = running; task = in_progress
 ```
 
 Pseudo-interface:
 
 ```ts
-ExecutionService.start(taskId)
+TaskWorkflowService.createAndStart(project, input)
 ```
 
 The operation must prevent two concurrent starts for the same task.
 
 Implementation note: the order above is the logical sequence, not the exact persistence timing.
 The execution is persisted with `status = "starting"` before any external side effect begins, so a
-failure at any later step (worktree, workspace, agent, prompt) can be recorded and recovered rather
-than leaving an untracked branch, worktree, or workspace behind.
+failure at any later step (worktree, workspace, agent, prompt) can be recorded with its error and
+metadata. A failed startup returns the task to Pending. A later retry uses a fresh
+execution-specific branch, worktree, and workspace rather than reusing the failed attempt.
 
 ## 11. Failure Handling
 
@@ -436,10 +545,11 @@ agent start ✗
 
 Do NOT silently delete everything.
 
-Persist:
+Persist the execution failure and error; return the task to Pending for retry:
 
 ```text
 execution.status = "failed"
+task.status = "pending"
 ```
 
 and preserve enough metadata to diagnose or recover the execution.
@@ -447,16 +557,20 @@ and preserve enough metadata to diagnose or recover the execution.
 The UI should display:
 
 ```text
-! TASK-004  Fix timezone     failed
+○ TASK-004  Fix timezone     Pending · last execution failed
 ```
 
 and expose the error details.
 
-The MVP may provide retry, but automatic retry is not required.
+The user can retry a Pending task with a failed execution using `a`. A retry creates a new execution ID, branch, worktree,
+and Herdr workspace, leaving the failed attempt metadata available for diagnosis. Automatic retry
+is not required.
 
 ## 12. Status Synchronization
 
-Task execution status should derive from Herdr agent status whenever an active agent exists.
+Execution status derives from Herdr agent status whenever an active agent exists. Task lifecycle is
+independent and is never overwritten by agent refresh: Herdr `done` does not mark a task Done, and
+On Hold remains On Hold while its agent continues.
 
 Mapping:
 
@@ -474,6 +588,26 @@ The UI can periodically refresh active agent statuses.
 
 Do not persist status on every refresh unless the domain state meaningfully changes.
 
+When an execution's Herdr workspace is missing, opening it requires its recorded worktree to remain
+registered and present. Recreate `harness` and `term` tabs at that same path and update execution
+metadata. Resume Claude with a continuation prompt only when the task is In Progress. Recreate other
+task workspaces without an agent. If an On Hold task's agent is confirmed absent, mark its execution
+Stopped and clear its active-execution pointer while keeping the task On Hold. Releasing that hold
+restores the saved pre-hold task status; a task that was In Progress may start a fresh execution
+when no execution is active. If an agent
+is still present but its workspace is missing, report the mismatch and preserve state rather than
+starting a duplicate.
+
+### Cancellation cleanup
+
+Cancellation marks the task Cancelled and prevents another start, then requests an agent interrupt
+through Herdr and verifies that the agent is absent from Herdr's agent list. Only after stop is
+confirmed does Hester Mindr close the task-owned workspace and inspect the worktree. A clean
+worktree can be removed; a dirty worktree requires explicit confirmation. Git cleanup also verifies
+the canonical repository root, direct-child worktree path, registered Git worktree, execution
+suffix, and branch before deleting. Keep the branch. If stop or cleanup fails, retain the remaining
+resources and surface the error and worktree path.
+
 ## 13. TUI Design
 
 Main board:
@@ -482,18 +616,16 @@ Main board:
 ┌─────────────────────────────────────────────────────────────┐
 │ Hester Mindr                                               │
 ├─────────────────────────────────────────────────────────────┤
-│ TODO                                                       │
-│ ○ TASK-004  Add vehicle search filters                     │
-│ ○ TASK-005  Improve validation                             │
+│ PROJECT /Users/user/projects/shop                          │
+│ ○ TASK-004  Add vehicle search filters      Pending        │
+│ ● TASK-005  Stripe webhook    In Progress   claude working │
+│ Ⅱ TASK-006  Add tax rules      On Hold       claude blocked │
 │                                                             │
-│ RUNNING                                                    │
-│ ● TASK-002  Stripe webhook        opencode     working      │
-│ ● TASK-003  Availability          opencode     blocked      │
-│                                                             │
-│ DONE                                                       │
-│ ✓ TASK-001  Pagination            opencode     done         │
+│ PROJECT /Users/user/projects/api                           │
+│ ✓ TASK-001  Add pagination                  Done           │
+│ × TASK-002  Remove old endpoint             Cancelled       │
 ├─────────────────────────────────────────────────────────────┤
-│ ↑↓ Navigate   Enter Open   a Start   n New   e Edit   q Quit│
+│ ↑↓ Navigate  Enter Open  v View  n New Task  h Hold  c Cancel  d Delete  D Done  q Quit│
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -509,20 +641,23 @@ Principles:
 
 ## 14. Keyboard Commands
 
-Initial bindings:
+Initial board bindings:
 
 ```text
 ↑ / k        previous task
 ↓ / j        next task
 
-Enter        open task/workspace
+Enter        open task/workspace; recreate a closed workspace from its existing worktree
+v            view full task content
 
-n            new task
+n            new task (choose project; ignores dashboard launch repository)
 e            edit task
-a            start task
+a            start/retry Pending or In Progress tasks with no active execution
+h            hold/release task
+c            cancel task and clean its execution
 
-d            mark done
-x            delete task
+d            delete task (confirmation required)
+D            mark done
 
 r            refresh
 
@@ -530,11 +665,19 @@ r            refresh
 q / Esc      close
 ```
 
-Commands unavailable for the current task state should not execute.
+The task details view also supports `c` (all details), `t` (title), `d` (description), `p` (agent
+prompt), `r` (repository), `b` (branch), `w` (worktree), and `s` (workspace) to copy content to
+the clipboard.
+
+Commands unavailable for the current task state should not execute. Herdr also exposes separate
+bindable plugin actions for Dashboard and New Task; example keybindings are documented in the
+README.
 
 ## 15. Herdr Plugin Manifest
 
-The plugin should expose the board as a pane.
+The plugin exposes the board as a pane plus separate host actions for Dashboard and New Task. Both
+actions enter the same application and services; the New Task action must resolve or request project
+context. The exact action declaration is verified against the installed Herdr version.
 
 Conceptually:
 
@@ -563,7 +706,7 @@ The final manifest MUST be validated against the Herdr version targeted by the p
 Business logic should be testable without:
 
 - Herdr
-- OpenCode
+- Claude Code
 - real Git repositories
 - OpenTUI
 
@@ -575,6 +718,8 @@ Critical tests:
 create task
 edit task
 delete unused task
+delete finished task (history kept, id never reused)
+reject deleting an active task
 
 start task
   → creates worktree
@@ -606,7 +751,7 @@ The application layer should contain the majority of unit tests.
 Write operational logs under:
 
 ```text
-$HERDR_PLUGIN_STATE_DIR/logs/
+~/hester-mindr/logs/
 ```
 
 Never use the TUI stdout stream for application logging because it can corrupt terminal rendering.
@@ -639,7 +784,7 @@ Agents implementing this project MUST:
 7. Add tests for application-level behavior.
 8. Prefer small modules and explicit types.
 9. Avoid speculative abstractions outside MVP requirements.
-10. Keep OpenCode-specific behavior replaceable.
+10. Keep Claude-specific behavior replaceable.
 11. Update the SDD when an architectural decision intentionally changes.
 12. Do not expand product scope without an explicit requirement.
 
@@ -662,13 +807,13 @@ Git worktree created
   ↓
 Herdr workspace created
   ↓
-OpenCode launched
+Claude Code launched in harness tab
   ↓
 Task prompt delivered
   ↓
 Board displays live agent state
   ↓
-Enter focuses agent workspace
+Enter opens or recovers the task workspace
 ```
 
-This workflow must work reliably from beginning to end without manual Git, Herdr workspace, or OpenCode setup.
+This workflow must work reliably from beginning to end without manual Git, Herdr workspace, or Claude Code setup.

@@ -5,7 +5,6 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 export interface AppConfig {
   repository: string
   baseBranch: string
-  worktreeDirectory: string
 }
 
 export class ConfigError extends Error {
@@ -20,6 +19,10 @@ export function resolveConfigDir(): string {
 }
 
 export function resolveStateDir(): string {
+  return join(homedir(), "hester-mindr")
+}
+
+export function resolveLegacyStateDir(): string {
   return process.env.HERDR_PLUGIN_STATE_DIR ?? join(homedir(), ".local", "state", "herdr-hester-mindr")
 }
 
@@ -29,15 +32,10 @@ export function expandHome(input: string): string {
   return input
 }
 
-function defaultWorktreeDirectory(): string {
-  return join(homedir(), ".local", "share", "herdr-hester-mindr", "worktrees")
-}
-
 export function defaultConfig(): AppConfig {
   return {
     repository: process.cwd(),
     baseBranch: "main",
-    worktreeDirectory: defaultWorktreeDirectory(),
   }
 }
 
@@ -68,7 +66,6 @@ export function loadConfig(configDir: string = resolveConfigDir()): AppConfig {
   const record = parsed as Record<string, unknown>
   const repository = record.repository
   const baseBranch = record.baseBranch
-  const worktreeDirectory = record.worktreeDirectory
 
   if (typeof repository !== "string" || repository.trim() === "") {
     throw new ConfigError(`Configuration at ${path} is missing a valid "repository" path.`)
@@ -76,15 +73,11 @@ export function loadConfig(configDir: string = resolveConfigDir()): AppConfig {
   if (typeof baseBranch !== "string" || baseBranch.trim() === "") {
     throw new ConfigError(`Configuration at ${path} is missing a valid "baseBranch".`)
   }
-  if (typeof worktreeDirectory !== "string" || worktreeDirectory.trim() === "") {
-    throw new ConfigError(`Configuration at ${path} is missing a valid "worktreeDirectory".`)
-  }
 
   const expandedRepository = expandHome(repository)
   return {
     repository: isAbsolute(expandedRepository) ? expandedRepository : resolve(expandedRepository),
     baseBranch,
-    worktreeDirectory: expandHome(worktreeDirectory),
   }
 }
 

@@ -13,3 +13,24 @@ id = "board"
 title = "Hester Mindr"
 placement = "overlay"
 command = ["bun", "run", "src/index.ts"]
+
+
+[[panes]]
+id = "new-task"
+title = "New Hester Mindr Task"
+placement = "overlay"
+command = ["bun", "run", "src/index.ts", "--new-task"]
+
+[[actions]]
+id = "dashboard"
+title = "Open Hester Mindr Dashboard"
+description = "Open or focus the all-project task dashboard"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["bun", "run", "src/actions/open-pane.ts", "board"]
+
+[[actions]]
+id = "new-task"
+title = "New Hester Mindr Task"
+description = "Create and start a task in the invoking repository or choose a project"
+contexts = ["global", "workspace", "tab", "pane"]
+command = ["bun", "run", "src/actions/open-pane.ts", "new-task"]
