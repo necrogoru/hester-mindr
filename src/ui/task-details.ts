@@ -34,6 +34,7 @@ export class TaskDetailsDialog extends BoxRenderable {
       width: "70%",
       height: "70%",
       zIndex: 100,
+      backgroundColor: "#1e1e1e",
       border: true,
       borderStyle: "rounded",
       title: "Task Details",
