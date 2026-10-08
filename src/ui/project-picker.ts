@@ -36,6 +36,7 @@ export class ProjectPickerDialog extends BoxRenderable {
       width: "70%",
       height: "60%",
       zIndex: 101,
+      backgroundColor: "#282a36",
       border: true,
       borderStyle: "rounded",
       flexDirection: "column",

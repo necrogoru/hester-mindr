@@ -4,3 +4,4 @@ node_modules/
 
 # Local runtime state (only used when running outside Herdr)
 .hester-mindr/
+.omc

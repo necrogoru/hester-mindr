@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ProjectService } from "../src/app/project-service.ts"
 import { TaskService } from "../src/app/task-service.ts"
-import { TaskListView } from "../src/ui/task-list.ts"
+import { TaskListView, styledTaskLine, taskStatusColor, type TaskRow } from "../src/ui/task-list.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
 
@@ -23,6 +23,51 @@ function execution(repository: string, taskId: string, status: TaskExecution["st
 }
 
 describe("TaskListView", () => {
+  test("assigns distinct semantic colors to task statuses", () => {
+    expect({
+      pending: taskStatusColor("pending"),
+      inProgress: taskStatusColor("in_progress"),
+      onHold: taskStatusColor("on_hold"),
+      cancelled: taskStatusColor("cancelled"),
+      done: taskStatusColor("done"),
+    }).toEqual({
+      pending: "#cbd5e1",
+      inProgress: "#60a5fa",
+      onHold: "#facc15",
+      cancelled: "#888888",
+      done: "#4ade80",
+    })
+  })
+
+  test("styles only the status marker and preserves the selected-row prefix", () => {
+    const row: TaskRow = {
+      key: JSON.stringify(["/repos/api", "TASK-002"]),
+      task: {
+        id: "TASK-002",
+        repository: "/repos/api",
+        title: "Add endpoint",
+        description: "",
+        status: "in_progress",
+        createdAt: FIXED_ISO,
+        updatedAt: FIXED_ISO,
+      },
+      marker: "●",
+      display: "● TASK-002  Add endpoint  In Progress",
+    }
+    const styled = styledTaskLine(row, "> ● TASK-002  Add endpoint  In Progress")
+
+    expect(styled.chunks.map((chunk) => chunk.text).join("")).toBe(
+      "> ● TASK-002  Add endpoint  In Progress",
+    )
+    expect(styled.chunks.find((chunk) => chunk.text === "●")?.fg?.toInts()).toEqual([
+      96,
+      165,
+      250,
+      255,
+    ])
+    expect(styled.chunks.find((chunk) => chunk.text.includes("TASK-002"))?.fg).toBeUndefined()
+  })
+
   test("groups projects and keeps duplicate task IDs and agent state project-scoped", async () => {
     const repository = new InMemoryTaskRepository()
     const taskService = new TaskService(repository, () => new Date(FIXED_ISO))

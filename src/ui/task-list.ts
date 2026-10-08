@@ -1,3 +1,4 @@
+import { fg, t, type StyledText } from "@opentui/core"
 import { basename } from "node:path"
 import type { Project } from "../domain/project.ts"
 import type { Task, TaskStatus } from "../domain/task.ts"
@@ -57,6 +58,28 @@ function markerFor(status: TaskStatus): string {
     case "done":
       return "✓"
   }
+}
+
+export function taskStatusColor(status: TaskStatus): string {
+  switch (status) {
+    case "pending":
+      return "#cbd5e1"
+    case "in_progress":
+      return "#60a5fa"
+    case "on_hold":
+      return "#facc15"
+    case "cancelled":
+      return "#888888"
+    case "done":
+      return "#4ade80"
+  }
+}
+
+export function styledTaskLine(row: TaskRow, line: string): StyledText {
+  const markerStart = line.indexOf(row.marker)
+  const beforeMarker = line.slice(0, markerStart)
+  const afterMarker = line.slice(markerStart + row.marker.length)
+  return t`${beforeMarker}${fg(taskStatusColor(row.task.status))(row.marker)}${afterMarker}`
 }
 
 function padEnd(value: string, width: number): string {

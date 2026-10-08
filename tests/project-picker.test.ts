@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import type { CliRenderer } from "@opentui/core"
 import type { Project } from "../src/domain/project.ts"
-import { resolveProjectSelection } from "../src/ui/project-picker.ts"
+import { ProjectPickerDialog, resolveProjectSelection } from "../src/ui/project-picker.ts"
 
 const project: Project = {
   repository: "/projects/shop",
@@ -20,5 +21,20 @@ describe("resolveProjectSelection", () => {
 
   test("requires a path when there are no registered projects", () => {
     expect(resolveProjectSelection("", [], 0)).toBeUndefined()
+  })
+})
+
+describe("ProjectPickerDialog", () => {
+  test("uses an opaque background so picker text stays separate from the board", () => {
+    const renderer = {
+      requestRender() {},
+      registerLifecyclePass() {},
+      unregisterLifecyclePass() {},
+    } as unknown as CliRenderer
+    const dialog = new ProjectPickerDialog(renderer)
+
+    expect(dialog.backgroundColor.a).toBe(1)
+
+    dialog.destroy()
   })
 })

@@ -30,4 +30,4 @@
 
 ## 5. Integration verification
 
-- [ ] 5.1 Run `bun run typecheck` and `bun test`, then exercise task creation from two repositories through Herdr and verify the global dashboard shows both projects, Claude Code in `harness`, a plain terminal in `term`, and independent task/agent states.
+- [x] 5.1 Run `bun run typecheck` and `bun test`, then exercise task creation from two repositories through Herdr and verify the global dashboard shows both projects, Claude Code in `harness`, a plain terminal in `term`, and independent task/agent states.

@@ -38,6 +38,7 @@ export class TaskFormDialog extends BoxRenderable {
       width: "70%",
       height: "70%",
       zIndex: 100,
+      backgroundColor: "#282a36",
       border: true,
       borderStyle: "rounded",
       flexDirection: "column",

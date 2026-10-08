@@ -11,7 +11,7 @@ import type { ProjectService } from "../app/project-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
-import { TaskListView, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
+import { TaskListView, styledTaskLine, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
@@ -234,7 +234,7 @@ export class Board extends BoxRenderable {
     const selected = this.view.isSelected(row)
     return new TextRenderable(this.renderer, {
       id: this.view.renderableId(row),
-      content: this.view.line(row),
+      content: styledTaskLine(row, this.view.line(row)),
       attributes: selected ? TextAttributes.INVERSE : TextAttributes.NONE,
     })
   }
