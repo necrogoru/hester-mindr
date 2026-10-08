@@ -629,24 +629,40 @@ resources and surface the error and worktree path.
 Main board:
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│ Hester Mindr                                               │
-├─────────────────────────────────────────────────────────────┤
-│ PROJECT /Users/user/projects/shop                          │
-│ ○ TASK-004  Add vehicle search filters      Pending        │
-│ ● TASK-005  Stripe webhook    In Progress   claude working │
-│ Ⅱ TASK-006  Add tax rules      On Hold       claude blocked │
-│                                                             │
-│ PROJECT /Users/user/projects/api                           │
-│ ✓ TASK-001  Add pagination                  Done           │
-│ × TASK-002  Remove old endpoint             Cancelled       │
-├─────────────────────────────────────────────────────────────┤
-│ ↑↓ Navigate  Enter Open  v View  n New Task  h Hold  c Cancel  d Delete  D Done  q Quit│
-└─────────────────────────────────────────────────────────────┘
+╭──────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                          │
+│ Hester Mindr                                                                             │
+│                                                                                          │
+│     ID        TASK                       STATUS       AGENT     RUN      DIFF            │
+│                                                                                          │
+│ api  ~/projects/api  2 tasks                                                             │
+│ > × TASK-002  Remove old endpoint        Cancelled                                       │
+│   ✓ TASK-001  Add pagination             Done         opencode  done                     │
+│                                                                                          │
+│ shop  ~/projects/shop  3 tasks                                                           │
+│   ○ TASK-004  Add vehicle search filte…  Pending                                         │
+│   ● TASK-005  Stripe webhook             In Progress  claude    running  +120 -34 ■■■■■  │
+│   Ⅱ TASK-006  Add tax rules              On Hold      claude    blocked    +8  -0 ■■■■■  │
+│                                                                                          │
+│ Ready                                                                                    │
+│                                                                                          │
+│ ↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done │
+│ r Refresh  ? Help  q Quit                                                                │
+│                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-A task whose worktree still exists appends its diff against the base branch, GitHub-style:
-`+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's share).
+Task rows form one table across all projects: every column has a single width taken from its
+widest value, so columns line up regardless of title length. The column header stays above the
+scrolling list. The title column fits the terminal width (capped at 60 cells, never below 20) and
+truncates with `…`; the board re-lays out when the terminal resizes. The selected row has a `>`
+cursor and a full-row background highlight. The header, status line, and footer keep their height
+and only the task list shrinks, so short terminals scroll the list instead of squeezing the chrome.
+The footer wraps between key hints, never between a key and its label.
+
+A task whose worktree still exists shows its diff against the base branch in the `DIFF` column,
+GitHub-style: `+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's
+share, counts right-aligned so the blocks line up).
 
 Principles:
 

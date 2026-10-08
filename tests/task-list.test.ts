@@ -3,11 +3,54 @@ import { ProjectService } from "../src/app/project-service.ts"
 import { TaskService } from "../src/app/task-service.ts"
 import { DiffStatService } from "../src/app/diff-stat-service.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
-import { TaskListView, styledTaskLine, taskStatusColor, type TaskRow } from "../src/ui/task-list.ts"
+import { TaskListView, displayPath, fitText, taskStatusColor } from "../src/ui/task-list.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
+import type { TaskStatus } from "../src/domain/task.ts"
 import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
+const HOME = "/home/dev"
+
+type SeedTask = { id: string; title: string; status: TaskStatus; run?: TaskExecution["status"] }
+
+async function boardView(repositoryPath: string, seeds: readonly SeedTask[]) {
+  const repository = new InMemoryTaskRepository()
+  const git = new FakeGitClient()
+  const taskService = new TaskService(repository)
+  const projectService = new ProjectService(repository, git, { baseBranch: "main" })
+  const diffStatService = new DiffStatService({
+    repository,
+    git,
+    config: { baseBranch: "main" },
+    logger: new NullLogger(),
+  })
+  await repository.upsertProject({
+    repository: repositoryPath,
+    name: "shop",
+    baseBranch: "main",
+    createdAt: FIXED_ISO,
+  })
+  for (const seed of seeds) {
+    await repository.upsertTask({
+      id: seed.id,
+      repository: repositoryPath,
+      title: seed.title,
+      description: "",
+      status: seed.status,
+      createdAt: FIXED_ISO,
+      updatedAt: FIXED_ISO,
+    })
+    if (seed.run) await repository.upsertExecution(execution(repositoryPath, seed.id, seed.run))
+  }
+  const view = new TaskListView(taskService, projectService, diffStatService, HOME)
+  return { view, git, repository, diffStatService }
+}
+
+function rowFor(view: TaskListView, id: string) {
+  const row = view.getRows().find((candidate) => candidate.task.id === id)
+  if (!row) throw new Error(`missing row ${id}`)
+  return row
+}
 
 function execution(repository: string, taskId: string, status: TaskExecution["status"]): TaskExecution {
   return {
@@ -41,33 +84,120 @@ describe("TaskListView", () => {
     })
   })
 
-  test("styles only the status marker and preserves the selected-row prefix", () => {
-    const row: TaskRow = {
-      key: JSON.stringify(["/repos/api", "TASK-002"]),
-      task: {
-        id: "TASK-002",
-        repository: "/repos/api",
-        title: "Add endpoint",
-        description: "",
-        status: "in_progress",
-        createdAt: FIXED_ISO,
-        updatedAt: FIXED_ISO,
-      },
-      marker: "●",
-      display: "● TASK-002  Add endpoint  In Progress",
-    }
-    const styled = styledTaskLine(row, "> ● TASK-002  Add endpoint  In Progress")
+  test("aligns every column regardless of title length", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Short", status: "in_progress", run: "running" },
+      { id: "TASK-002", title: "A much longer task title than the first", status: "done", run: "failed" },
+      { id: "TASK-003", title: "No execution yet", status: "pending" },
+    ])
+    view.refresh()
 
-    expect(styled.chunks.map((chunk) => chunk.text).join("")).toBe(
-      "> ● TASK-002  Add endpoint  In Progress",
-    )
-    expect(styled.chunks.find((chunk) => chunk.text === "●")?.fg?.toInts()).toEqual([
+    const header = view.columnHeader()
+    const lines = ["TASK-001", "TASK-002", "TASK-003"].map((id) => view.line(rowFor(view, id)))
+    const statusColumn = header.indexOf("STATUS")
+    const runColumn = header.indexOf("RUN")
+    expect(lines.map((line) => line.indexOf("TASK-0"))).toEqual([4, 4, 4])
+    expect(header.indexOf("ID")).toBe(4)
+    expect(lines[0]?.slice(statusColumn)).toStartWith("In Progress  claude  running")
+    expect(lines[1]?.slice(statusColumn)).toStartWith("Done         claude  failed")
+    expect(lines[2]?.slice(statusColumn).trimEnd()).toBe("Pending")
+    expect(lines[0]?.slice(runColumn)).toStartWith("running")
+    expect(new Set(lines.map((line) => line.length)).size).toBe(1)
+  })
+
+  test("truncates long titles so rows fit the available width", async () => {
+    const title = "Is it possible to add colors and improve the UI of the plugin dashboard?"
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title, status: "done", run: "failed" },
+      { id: "TASK-002", title: "Short", status: "pending" },
+    ])
+    view.refresh()
+    view.setWidth(80)
+    view.refresh()
+
+    const line = view.line(rowFor(view, "TASK-001"))
+    expect(line.length).toBe(80)
+    expect(line).toContain("Is it possible to add colors and improve…  Done")
+    expect(line).not.toContain(title)
+    expect(view.line(rowFor(view, "TASK-002")).length).toBe(80)
+    expect(view.columns().title).toBe(41)
+  })
+
+  test("caps the title column on wide terminals and never shrinks it below a readable width", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "x".repeat(120), status: "pending" },
+    ])
+    view.refresh()
+    view.setWidth(300)
+    expect(view.columns().title).toBe(60)
+    view.setWidth(30)
+    expect(view.columns().title).toBe(20)
+  })
+
+  test("right-aligns diff counts so the blocks line up", async () => {
+    const { view, git, diffStatService } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Small change", status: "in_progress", run: "running" },
+      { id: "TASK-002", title: "Big change", status: "in_progress", run: "running" },
+    ])
+    git.diffStats.set("/repos/shop/.herdr/worktrees/TASK-001", { files: 1, newFiles: 0, insertions: 3, deletions: 0 })
+    git.diffStats.set("/repos/shop/.herdr/worktrees/TASK-002", { files: 9, newFiles: 2, insertions: 2048, deletions: 68 })
+    await diffStatService.refreshAll()
+    view.refresh()
+
+    const small = view.line(rowFor(view, "TASK-001"))
+    const big = view.line(rowFor(view, "TASK-002"))
+    const diffColumn = view.columnHeader().indexOf("DIFF")
+    expect(small.slice(diffColumn)).toBe("    +3  -0 ■■■■■")
+    expect(big.slice(diffColumn)).toBe("+2,048 -68 ■■■■■")
+  })
+
+  test("marks the selected row with a cursor and a full-width background", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "First", status: "in_progress", run: "running" },
+      { id: "TASK-002", title: "Second", status: "pending" },
+    ])
+    view.refresh()
+    view.setWidth(70)
+    // Pending sorts before In Progress, so the in-progress task is the second row.
+    expect(view.move(1)).toBe(true)
+
+    const selected = view.styledLine(rowFor(view, "TASK-001")).chunks
+    const other = view.styledLine(rowFor(view, "TASK-002")).chunks
+    expect(selected.map((chunk) => chunk.text).join("")).toStartWith("> ● TASK-001")
+    expect(selected.map((chunk) => chunk.text).join("")).toHaveLength(70)
+    expect(selected.every((chunk) => chunk.bg !== undefined)).toBe(true)
+    expect(other.map((chunk) => chunk.text).join("")).toStartWith("  ○ TASK-002")
+    expect(other.some((chunk) => chunk.bg !== undefined)).toBe(false)
+    expect(selected.find((chunk) => chunk.text === "●")?.fg?.toInts()).toEqual([96, 165, 250, 255])
+    expect(selected.find((chunk) => chunk.text.includes("In Progress"))?.fg?.toInts()).toEqual([
       96,
       165,
       250,
       255,
     ])
-    expect(styled.chunks.find((chunk) => chunk.text.includes("TASK-002"))?.fg).toBeUndefined()
+  })
+
+  test("shows project name, home-relative path, task count, and availability", async () => {
+    const { view } = await boardView(`${HOME}/code/shop`, [
+      { id: "TASK-001", title: "Only task", status: "pending" },
+    ])
+    view.refresh(new Map([[`${HOME}/code/shop`, false]]))
+
+    const group = view.getProjectGroups()[0]
+    expect(group && view.styledProjectHeader(group).chunks.map((chunk) => chunk.text).join("")).toBe(
+      "shop  ~/code/shop  1 task  [unavailable]",
+    )
+  })
+
+  test("re-renders when the available width changes", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Only task", status: "pending" },
+    ])
+    view.refresh()
+    view.setWidth(100)
+    const before = view.signature()
+    view.setWidth(120)
+    expect(view.signature()).not.toBe(before)
   })
 
   test("groups projects and keeps duplicate task IDs and agent state project-scoped", async () => {
@@ -217,5 +347,21 @@ describe("TaskListView", () => {
     await diffStatService.refreshAll()
     view.refresh()
     expect(view.signature()).not.toBe(before)
+  })
+})
+
+describe("task list text helpers", () => {
+  test("fits text to an exact cell width, counting wide characters", () => {
+    expect(fitText("abc", 5)).toBe("abc  ")
+    expect(fitText("abcdef", 4)).toBe("abc…")
+    expect(fitText("日本語テキスト", 6)).toBe("日本… ")
+    expect(fitText("anything", 0)).toBe("")
+  })
+
+  test("shortens paths under the home directory", () => {
+    expect(displayPath("/home/dev/code/shop", "/home/dev")).toBe("~/code/shop")
+    expect(displayPath("/home/dev", "/home/dev")).toBe("~")
+    expect(displayPath("/home/developer/shop", "/home/dev")).toBe("/home/developer/shop")
+    expect(displayPath("/srv/shop", "/home/dev")).toBe("/srv/shop")
   })
 })

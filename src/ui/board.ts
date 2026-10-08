@@ -1,13 +1,11 @@
 import {
   BoxRenderable,
+  CliRenderEvents,
   ScrollBoxRenderable,
-  StyledText,
   TextRenderable,
   TextAttributes,
-  fg,
   type CliRenderer,
   type KeyEvent,
-  type TextChunk,
 } from "@opentui/core"
 import type { TaskService } from "../app/task-service.ts"
 import type { ProjectService } from "../app/project-service.ts"
@@ -15,17 +13,16 @@ import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
-import { TaskListView, styledTaskLine, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
+import { TaskListView, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
 import { taskActionForKey } from "./board-keymap.ts"
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
+import { BOARD_KEY_HINTS, styledKeyHints } from "./key-hints.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import type { Project } from "../domain/project.ts"
-import type { DiffStat } from "../domain/diff-stat.ts"
-import { diffBlocks, formatDeletions, formatInsertions } from "./diff-stat-format.ts"
 
 export interface BoardOptions {
   renderer: CliRenderer
@@ -41,8 +38,6 @@ export interface BoardOptions {
 }
 
 type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | null
-
-const FOOTER = "↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit"
 
 const HELP_TEXT = [
   "Keyboard",
@@ -63,31 +58,13 @@ const HELP_TEXT = [
   "q / Esc  quit",
 ].join("\n")
 
-const DIFF_ADDED_COLOR = "#3fb950"
-const DIFF_DELETED_COLOR = "#f85149"
-const DIFF_NEUTRAL_COLOR = "#484f58"
-const DIFF_BLOCK = "■"
+// Board border and padding on both sides.
+const BOARD_CHROME_WIDTH = 4
+// The task list's vertical scrollbar.
+const SCROLLBAR_WIDTH = 1
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function diffChunks(stat: DiffStat): TextChunk[] {
-  const blocks = diffBlocks(stat.insertions, stat.deletions)
-  return [
-    plainChunk("  "),
-    fg(DIFF_ADDED_COLOR)(formatInsertions(stat)),
-    plainChunk(" "),
-    fg(DIFF_DELETED_COLOR)(formatDeletions(stat)),
-    plainChunk(" "),
-    fg(DIFF_ADDED_COLOR)(DIFF_BLOCK.repeat(blocks.added)),
-    fg(DIFF_DELETED_COLOR)(DIFF_BLOCK.repeat(blocks.deleted)),
-    fg(DIFF_NEUTRAL_COLOR)(DIFF_BLOCK.repeat(blocks.neutral)),
-  ]
-}
-
-function plainChunk(text: string, attributes: number = TextAttributes.NONE): TextChunk {
-  return { __isChunk: true, text, attributes }
 }
 
 export class Board extends BoxRenderable {
@@ -102,14 +79,17 @@ export class Board extends BoxRenderable {
   private readonly onQuit: () => void
   private readonly repositoryContext: string | undefined
   private readonly view: TaskListView
+  private readonly columnHeader: TextRenderable
   private readonly sections: ScrollBoxRenderable
   private readonly status: TextRenderable
+  private readonly footer: TextRenderable
   private readonly form: TaskFormDialog
   private readonly projectPicker: ProjectPickerDialog
   private readonly details: TaskDetailsDialog
   private readonly confirm: ConfirmationDialog
   private readonly help: BoxRenderable
   private readonly keyListener: (key: KeyEvent) => void
+  private readonly resizeListener: () => void
   private modal: Modal = null
   private signature = ""
 
@@ -139,39 +119,63 @@ export class Board extends BoxRenderable {
       options.projectService,
       options.diffStatService,
     )
+    this.view.setWidth(this.rowWidth())
 
     this.add(
       new TextRenderable(this.renderer, {
         id: "board-header",
         content: "Hester Mindr",
         attributes: TextAttributes.BOLD,
+        flexShrink: 0,
       }),
     )
 
+    // A zero basis makes the list take only the rows left over, so the fixed lines keep their size.
+    const list = new BoxRenderable(this.renderer, {
+      id: "board-list",
+      flexGrow: 1,
+      flexShrink: 1,
+      flexBasis: 0,
+      flexDirection: "column",
+      overflow: "hidden",
+    })
+    this.columnHeader = new TextRenderable(this.renderer, {
+      id: "board-columns",
+      content: "",
+      wrapMode: "none",
+      flexShrink: 0,
+      marginBottom: 1,
+    })
+    list.add(this.columnHeader)
     this.sections = new ScrollBoxRenderable(this.renderer, {
       id: "board-sections",
       flexGrow: 1,
+      flexShrink: 1,
+      flexBasis: 0,
       width: "100%",
       scrollY: true,
       scrollX: false,
       viewportCulling: false,
     })
-    this.add(this.sections)
+    list.add(this.sections)
+    this.add(list)
 
     this.status = new TextRenderable(this.renderer, {
       id: "board-status",
       content: "",
       fg: "#aaaaaa",
+      flexShrink: 0,
     })
     this.add(this.status)
 
-    this.add(
-      new TextRenderable(this.renderer, {
-        id: "board-footer",
-        content: FOOTER,
-        fg: "#888888",
-      }),
-    )
+    this.footer = new TextRenderable(this.renderer, {
+      id: "board-footer",
+      content: "",
+      wrapMode: "none",
+      flexShrink: 0,
+    })
+    this.add(this.footer)
+    this.renderFooter()
 
     this.form = new TaskFormDialog(this.renderer)
     this.projectPicker = new ProjectPickerDialog(this.renderer)
@@ -201,11 +205,18 @@ export class Board extends BoxRenderable {
 
     this.keyListener = (key) => this.handleKey(key)
     this.renderer.keyInput.on("keypress", this.keyListener)
+    this.resizeListener = () => {
+      this.view.setWidth(this.rowWidth())
+      this.renderFooter()
+      this.refresh()
+    }
+    this.renderer.on(CliRenderEvents.RESIZE, this.resizeListener)
     this.setStatus("Ready")
   }
 
   override destroy(): void {
     this.renderer.keyInput.off("keypress", this.keyListener)
+    this.renderer.off(CliRenderEvents.RESIZE, this.resizeListener)
     super.destroy()
   }
 
@@ -226,7 +237,16 @@ export class Board extends BoxRenderable {
     return true
   }
 
+  private rowWidth(): number {
+    return this.renderer.width - BOARD_CHROME_WIDTH - SCROLLBAR_WIDTH
+  }
+
+  private renderFooter(): void {
+    this.footer.content = styledKeyHints(BOARD_KEY_HINTS, this.renderer.width - BOARD_CHROME_WIDTH)
+  }
+
   private renderRows(): void {
+    this.columnHeader.content = this.view.styledColumnHeader()
     for (const child of [...this.sections.getChildren()]) {
       this.sections.remove(child)
     }
@@ -237,7 +257,7 @@ export class Board extends BoxRenderable {
         this.sections.add(
           new TextRenderable(this.renderer, {
             id: `project-empty-${index}`,
-            content: "  No tasks",
+            content: this.view.emptyProjectLine(),
             fg: "#888888",
           }),
         )
@@ -259,24 +279,17 @@ export class Board extends BoxRenderable {
   private projectHeader(group: ProjectTaskGroup, index: number): TextRenderable {
     return new TextRenderable(this.renderer, {
       id: `project-${index}`,
-      content:
-        `PROJECT ${group.name}  ${group.repository}` +
-        (group.available === false ? "  [unavailable]" : ""),
-      attributes: TextAttributes.BOLD,
+      content: this.view.styledProjectHeader(group),
+      wrapMode: "none",
+      marginTop: index === 0 ? 0 : 1,
     })
   }
 
   private rowRenderable(row: TaskRow): TextRenderable {
-    const selected = this.view.isSelected(row)
-    // Only the task text is inverted so the diff keeps its colors on the selected row.
-    const line = styledTaskLine(row, this.view.line(row)).chunks.map((chunk) => ({
-      ...chunk,
-      attributes: (chunk.attributes ?? TextAttributes.NONE) |
-        (selected ? TextAttributes.INVERSE : TextAttributes.NONE),
-    }))
     return new TextRenderable(this.renderer, {
       id: this.view.renderableId(row),
-      content: new StyledText(row.diff ? [...line, ...diffChunks(row.diff)] : line),
+      content: this.view.styledLine(row),
+      wrapMode: "none",
     })
   }
 

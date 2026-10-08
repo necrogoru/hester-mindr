@@ -1,4 +1,5 @@
-import { fg, t, type StyledText } from "@opentui/core"
+import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
+import { homedir } from "node:os"
 import { basename } from "node:path"
 import type { Project } from "../domain/project.ts"
 import type { Task, TaskStatus } from "../domain/task.ts"
@@ -7,7 +8,13 @@ import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskService } from "../app/task-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
-import { formatDiffSummary } from "./diff-stat-format.ts"
+import {
+  DIFF_BLOCK_COUNT,
+  diffBlocks,
+  formatDeletions,
+  formatDiffSummary,
+  formatInsertions,
+} from "./diff-stat-format.ts"
 
 export interface TaskRow {
   key: string
@@ -25,7 +32,32 @@ export interface ProjectTaskGroup {
   rows: TaskRow[]
 }
 
-const TITLE_WIDTH = 34
+// Widths in terminal cells. A zero agent, run, or insertions width hides that column.
+export interface TaskColumns {
+  id: number
+  title: number
+  status: number
+  agent: number
+  run: number
+  insertions: number
+  deletions: number
+}
+
+const COLUMN_GAP = "  "
+// Selection cursor, status marker, and the space after it.
+const ROW_PREFIX_WIDTH = 4
+const MIN_TITLE_WIDTH = 20
+const MAX_TITLE_WIDTH = 60
+const HEADERS = { id: "ID", title: "TASK", status: "STATUS", agent: "AGENT", run: "RUN", diff: "DIFF" }
+
+const MUTED_COLOR = "#8b949e"
+const UNAVAILABLE_COLOR = "#facc15"
+const SELECTED_BACKGROUND = "#334155"
+const DIFF_ADDED_COLOR = "#3fb950"
+const DIFF_DELETED_COLOR = "#f85149"
+const DIFF_NEUTRAL_COLOR = "#484f58"
+const DIFF_BLOCK = "■"
+
 const STATUS_ORDER: readonly TaskStatus[] = [
   "pending",
   "in_progress",
@@ -33,6 +65,8 @@ const STATUS_ORDER: readonly TaskStatus[] = [
   "cancelled",
   "done",
 ]
+
+const segmenter = new Intl.Segmenter()
 
 function statusLabel(status: TaskStatus): string {
   switch (status) {
@@ -79,19 +113,54 @@ export function taskStatusColor(status: TaskStatus): string {
   }
 }
 
-export function styledTaskLine(row: TaskRow, line: string): StyledText {
-  const markerStart = line.indexOf(row.marker)
-  const beforeMarker = line.slice(0, markerStart)
-  const afterMarker = line.slice(markerStart + row.marker.length)
-  return t`${beforeMarker}${fg(taskStatusColor(row.task.status))(row.marker)}${afterMarker}`
+function textWidth(value: string): number {
+  return Bun.stringWidth(value)
 }
 
-function padEnd(value: string, width: number): string {
-  return value.length >= width ? value : value + " ".repeat(width - value.length)
+// Pads or truncates to exactly `width` cells, ending truncated text with an ellipsis.
+export function fitText(value: string, width: number): string {
+  if (width <= 0) return ""
+  const current = textWidth(value)
+  if (current <= width) return value + " ".repeat(width - current)
+  let kept = ""
+  let used = 0
+  for (const { segment } of segmenter.segment(value)) {
+    const segmentWidth = textWidth(segment)
+    if (used + segmentWidth > width - 1) break
+    kept += segment
+    used += segmentWidth
+  }
+  return `${kept}…${" ".repeat(width - 1 - used)}`
+}
+
+function padStart(value: string, width: number): string {
+  return " ".repeat(Math.max(0, width - textWidth(value))) + value
+}
+
+export function displayPath(path: string, home: string): string {
+  if (home === "" || home === "/") return path
+  if (path === home) return "~"
+  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+}
+
+function singleLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim()
+}
+
+function chunk(
+  text: string,
+  style: { fg?: string; bold?: boolean } = {},
+): TextChunk {
+  return {
+    __isChunk: true,
+    text,
+    fg: style.fg === undefined ? undefined : RGBA.fromHex(style.fg),
+    attributes: style.bold ? TextAttributes.BOLD : TextAttributes.NONE,
+  }
 }
 
 function formatRow(task: Task, execution: TaskExecution | undefined): string {
-  const base = `${markerFor(task.status)} ${task.id}  ${padEnd(task.title, TITLE_WIDTH)}  ${statusLabel(task.status)}`
+  const base = `${markerFor(task.status)} ${task.id}  ${singleLine(task.title)}  ${statusLabel(task.status)}`
   return execution === undefined ? base : `${base}  ${execution.agent.kind}  ${execution.status}`
 }
 
@@ -105,17 +174,31 @@ function taskKey(repository: string, id: string): string {
   return JSON.stringify([repository, id])
 }
 
+function diffWidth(columns: TaskColumns): number {
+  return columns.insertions === 0 ? 0 : columns.insertions + 1 + columns.deletions + 1 + DIFF_BLOCK_COUNT
+}
+
 export class TaskListView {
   private groups: ProjectTaskGroup[] = []
   private rows: TaskRow[] = []
   private selectedIndex = 0
   private availability = new Map<string, boolean>()
-  private displayWidth = 0
+  private width: number | undefined
+  private naturalColumns: TaskColumns = {
+    id: HEADERS.id.length,
+    title: HEADERS.title.length,
+    status: HEADERS.status.length,
+    agent: 0,
+    run: 0,
+    insertions: 0,
+    deletions: 0,
+  }
 
   constructor(
     private readonly taskService: TaskService,
     private readonly projectService: ProjectService,
     private readonly diffStats?: Pick<DiffStatService, "getDiffStat">,
+    private readonly home: string = homedir(),
   ) {}
 
   refresh(availability?: ReadonlyMap<string, boolean>): void {
@@ -161,8 +244,13 @@ export class TaskListView {
       }
     })
     this.rows = this.groups.flatMap((group) => group.rows)
-    this.displayWidth = Math.max(0, ...this.rows.map((row) => row.display.length))
+    this.naturalColumns = this.measureColumns()
     this.selectByKey(previousKey)
+  }
+
+  /** Sets the cells available to each row; `undefined` sizes columns to their content. */
+  setWidth(width: number | undefined): void {
+    this.width = width === undefined ? undefined : Math.max(0, Math.floor(width))
   }
 
   getProjectGroups(): readonly ProjectTaskGroup[] {
@@ -197,8 +285,48 @@ export class TaskListView {
     return this.rows[this.selectedIndex] === row
   }
 
+  /** Column widths shared by every row and the column header. */
+  columns(): TaskColumns {
+    const natural = this.naturalColumns
+    const title = Math.min(natural.title, MAX_TITLE_WIDTH)
+    if (this.width === undefined) return { ...natural, title }
+    const fixed = this.lineWidth({ ...natural, title: 0 })
+    return { ...natural, title: Math.max(MIN_TITLE_WIDTH, Math.min(title, this.width - fixed)) }
+  }
+
   line(row: TaskRow): string {
-    return `${this.isSelected(row) ? "> " : "  "}${padEnd(row.display, this.displayWidth)}`
+    return plainText(this.rowChunks(row))
+  }
+
+  styledLine(row: TaskRow): StyledText {
+    return new StyledText(this.rowChunks(row))
+  }
+
+  columnHeader(): string {
+    return plainText(this.columnHeaderChunks())
+  }
+
+  styledColumnHeader(): StyledText {
+    return new StyledText(this.columnHeaderChunks())
+  }
+
+  styledProjectHeader(group: ProjectTaskGroup): StyledText {
+    const chunks = [chunk(group.name, { bold: true })]
+    if (group.repository !== "") {
+      chunks.push(chunk(`${COLUMN_GAP}${displayPath(group.repository, this.home)}`, { fg: MUTED_COLOR }))
+    }
+    if (group.rows.length > 0) {
+      const count = `${group.rows.length} ${group.rows.length === 1 ? "task" : "tasks"}`
+      chunks.push(chunk(`${COLUMN_GAP}${count}`, { fg: MUTED_COLOR }))
+    }
+    if (group.available === false) {
+      chunks.push(chunk(`${COLUMN_GAP}[unavailable]`, { fg: UNAVAILABLE_COLOR }))
+    }
+    return new StyledText(chunks)
+  }
+
+  emptyProjectLine(): string {
+    return `${" ".repeat(ROW_PREFIX_WIDTH)}No tasks`
   }
 
   renderableId(row: TaskRow): string {
@@ -211,7 +339,72 @@ export class TaskListView {
         .map((row) => `${row.key}:${row.display}:${row.diff ? formatDiffSummary(row.diff) : ""}`)
         .join("\n")}`,
     )
-    return `${this.selectedIndex}\n${groups.join("\n")}`
+    return `${this.selectedIndex}:${String(this.width)}\n${groups.join("\n")}`
+  }
+
+  private measureColumns(): TaskColumns {
+    const executions = this.rows.flatMap((row) => (row.execution ? [row.execution] : []))
+    const diffs = this.rows.flatMap((row) => (row.diff ? [row.diff] : []))
+    const widest = (values: readonly string[], header: string) =>
+      Math.max(textWidth(header), ...values.map(textWidth))
+    return {
+      id: widest(this.rows.map((row) => row.task.id), HEADERS.id),
+      title: widest(this.rows.map((row) => singleLine(row.task.title)), HEADERS.title),
+      status: widest(this.rows.map((row) => statusLabel(row.task.status)), HEADERS.status),
+      agent: executions.length === 0 ? 0 : widest(executions.map((e) => e.agent.kind), HEADERS.agent),
+      run: executions.length === 0 ? 0 : widest(executions.map((e) => e.status), HEADERS.run),
+      insertions: diffs.length === 0 ? 0 : widest(diffs.map(formatInsertions), ""),
+      deletions: diffs.length === 0 ? 0 : widest(diffs.map(formatDeletions), ""),
+    }
+  }
+
+  private lineWidth(columns: TaskColumns): number {
+    const optional = [columns.agent, columns.run, diffWidth(columns)]
+      .filter((width) => width > 0)
+      .reduce((total, width) => total + COLUMN_GAP.length + width, 0)
+    return ROW_PREFIX_WIDTH + columns.id + COLUMN_GAP.length + columns.title +
+      COLUMN_GAP.length + columns.status + optional
+  }
+
+  private rowChunks(row: TaskRow): TextChunk[] {
+    const columns = this.columns()
+    const selected = this.isSelected(row)
+    const chunks = [
+      chunk(selected ? "> " : "  ", { bold: selected }),
+      chunk(row.marker, { fg: taskStatusColor(row.task.status) }),
+      chunk(` ${fitText(row.task.id, columns.id)}`, { fg: MUTED_COLOR }),
+      chunk(`${COLUMN_GAP}${fitText(singleLine(row.task.title), columns.title)}`, { bold: selected }),
+      chunk(`${COLUMN_GAP}${fitText(statusLabel(row.task.status), columns.status)}`, {
+        fg: taskStatusColor(row.task.status),
+      }),
+    ]
+    if (columns.agent > 0) {
+      chunks.push(chunk(`${COLUMN_GAP}${fitText(row.execution?.agent.kind ?? "", columns.agent)}`, { fg: MUTED_COLOR }))
+    }
+    if (columns.run > 0) {
+      chunks.push(chunk(`${COLUMN_GAP}${fitText(row.execution?.status ?? "", columns.run)}`, { fg: MUTED_COLOR }))
+    }
+    if (columns.insertions > 0) {
+      chunks.push(...(row.diff ? diffChunks(row.diff, columns) : [chunk(" ".repeat(COLUMN_GAP.length + diffWidth(columns)))]))
+    }
+    chunks.push(chunk(" ".repeat(Math.max(0, (this.width ?? 0) - this.lineWidth(columns)))))
+    if (!selected) return chunks
+    const background = RGBA.fromHex(SELECTED_BACKGROUND)
+    return chunks.map((part) => ({ ...part, bg: background }))
+  }
+
+  private columnHeaderChunks(): TextChunk[] {
+    const columns = this.columns()
+    const cells = [
+      fitText(HEADERS.id, columns.id),
+      fitText(HEADERS.title, columns.title),
+      fitText(HEADERS.status, columns.status),
+    ]
+    if (columns.agent > 0) cells.push(fitText(HEADERS.agent, columns.agent))
+    if (columns.run > 0) cells.push(fitText(HEADERS.run, columns.run))
+    if (columns.insertions > 0) cells.push(fitText(HEADERS.diff, diffWidth(columns)))
+    const text = `${" ".repeat(ROW_PREFIX_WIDTH)}${cells.join(COLUMN_GAP)}`
+    return [chunk(text.trimEnd(), { fg: MUTED_COLOR, bold: true })]
   }
 
   private selectByKey(key: string | undefined): void {
@@ -224,4 +417,22 @@ export class TaskListView {
     }
     this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.rows.length - 1))
   }
+}
+
+function diffChunks(stat: BranchDiffStat, columns: TaskColumns): TextChunk[] {
+  const blocks = diffBlocks(stat.insertions, stat.deletions)
+  return [
+    chunk(COLUMN_GAP),
+    chunk(padStart(formatInsertions(stat), columns.insertions), { fg: DIFF_ADDED_COLOR }),
+    chunk(" "),
+    chunk(padStart(formatDeletions(stat), columns.deletions), { fg: DIFF_DELETED_COLOR }),
+    chunk(" "),
+    chunk(DIFF_BLOCK.repeat(blocks.added), { fg: DIFF_ADDED_COLOR }),
+    chunk(DIFF_BLOCK.repeat(blocks.deleted), { fg: DIFF_DELETED_COLOR }),
+    chunk(DIFF_BLOCK.repeat(blocks.neutral), { fg: DIFF_NEUTRAL_COLOR }),
+  ]
+}
+
+function plainText(chunks: readonly TextChunk[]): string {
+  return chunks.map((part) => part.text).join("")
 }

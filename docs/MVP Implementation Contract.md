@@ -486,21 +486,33 @@ export class HesterMindrApp {
 
 - Renders the header `Hester Mindr`, project groups, task lifecycle status, and a footer.
 - Displays agent identity and live execution status separately from task lifecycle.
-- Row shape (no color needed to read status):
+- Rows are a table with the columns `ID  TASK  STATUS  AGENT  RUN  DIFF`, shown once in a muted
+  column header above the scrolling list. Every row in every project shares the same column widths,
+  so columns align across projects (no color needed to read status):
   - pending: `○ TASK-004  Add vehicle search filters  Pending`
-  - in progress: `● TASK-002  Implement Stripe webhook  In Progress  claude  working`
-  - on hold: `Ⅱ TASK-003  Availability  On Hold  claude  blocked`
-  - cancelled: `× TASK-005  Remove old endpoint  Cancelled`
-  - done: `✓ TASK-001  Add pagination  Done`
-- Selected row is visibly highlighted (inverse or `>` prefix) and readable without color.
-- A task whose latest execution has a known diff stat appends it GitHub-style after the row text:
+  - in progress: `● TASK-002  Implement Stripe webhook    In Progress  claude  working`
+  - on hold: `Ⅱ TASK-003  Availability                On Hold      claude  blocked`
+  - cancelled: `× TASK-005  Remove old endpoint         Cancelled`
+  - done: `✓ TASK-001  Add pagination              Done`
+- Column widths come from the widest value in each column. The title column is capped at 60 cells
+  and shrinks to fit the terminal (`renderer.width` minus board chrome), never below 20 cells; longer
+  titles end in `…` and are read in full with `v`. The board re-lays out on terminal resize. `AGENT`,
+  `RUN`, and `DIFF` are omitted when no row has a value for them. Rows never wrap.
+- Project headers read `shop  ~/projects/shop  3 tasks` (name bold, home-relative path and count
+  muted, `[unavailable]` appended when the repository is missing), separated by a blank line.
+- Selected row has a `>` cursor and a background highlight spanning the full row, so it is readable
+  without color and the status and diff colors stay visible.
+- A task whose latest execution has a known diff stat shows it GitHub-style in the `DIFF` column:
   `+6,196 -209 ■■■■■`, with insertions green, deletions red, and five blocks split by
-  `floor(share * 5)` per side, the remainder neutral. Row text is padded to a common width so the
-  diff column aligns, and only the row text is inverted when selected. The numbers carry the
-  information; color only reinforces it. The details view shows
+  `floor(share * 5)` per side, the remainder neutral. Counts are right-aligned so the blocks line
+  up. The numbers carry the information; color only reinforces it. The details view shows
   `Diff: +1,200 -34 in 5 files (2 new) vs main`.
 - Footer shows the available keys for the current selection, e.g.
   `↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
+  Keys are brighter than their labels. When the terminal is too narrow for one line the footer
+  wraps between hints (`src/ui/key-hints.ts`), never splitting a key from its label.
+- The header, status line, and footer never shrink; the task list takes the remaining rows and
+  scrolls.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
   - `up`/`k` previous task, `down`/`j` next task
   - `return` open: if the task has an execution, call
