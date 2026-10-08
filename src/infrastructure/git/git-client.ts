@@ -1,5 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
+import { lstat, readFile } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import type { DiffStat } from "../../domain/diff-stat.ts"
+
+// New files above this size are listed but their lines are not counted on every refresh.
+const MAX_NEW_FILE_LINE_COUNT_BYTES = 1024 * 1024
+const BINARY_SNIFF_BYTES = 8000
 
 export interface ValidateRepositoryResult {
   root: string
@@ -59,6 +65,8 @@ export interface GitClient {
   removeWorktree(input: RemoveWorktreeInput): Promise<void>
 
   hasUncommittedChanges(worktree: string): Promise<boolean>
+
+  getDiffStat(worktree: string, baseBranch: string): Promise<DiffStat | undefined>
 }
 
 export class GitCommandError extends Error {
@@ -163,6 +171,38 @@ export class BunGitClient implements GitClient {
   async hasUncommittedChanges(worktree: string): Promise<boolean> {
     const result = await this.runOrThrow(["-C", worktree, "status", "--porcelain"])
     return result.stdout.split("\n").some((line) => line.trim().length > 0)
+  }
+
+  async getDiffStat(worktree: string, baseBranch: string): Promise<DiffStat | undefined> {
+    if (!existsSync(join(worktree, ".git"))) return undefined
+
+    // Polled while the agent works, so never take the worktree's index lock.
+    const base = ["--no-optional-locks", "-C", worktree]
+    const mergeBase = await this.runOrThrow([...base, "merge-base", baseBranch, "HEAD"])
+    const [tracked, untracked] = await Promise.all([
+      this.runOrThrow([...base, "diff", "--numstat", "--summary", mergeBase.stdout.trim()]),
+      this.runOrThrow([...base, "ls-files", "--others", "--exclude-standard", "-z"]),
+    ])
+
+    const stat: DiffStat = { files: 0, newFiles: 0, insertions: 0, deletions: 0 }
+    for (const line of tracked.stdout.split("\n")) {
+      if (line.startsWith(" create mode ")) {
+        stat.newFiles += 1
+        continue
+      }
+      const [insertions, deletions] = line.split("\t")
+      if (insertions === undefined || deletions === undefined) continue
+      stat.files += 1
+      stat.insertions += Number.parseInt(insertions, 10) || 0
+      stat.deletions += Number.parseInt(deletions, 10) || 0
+    }
+    for (const path of untracked.stdout.split("\0")) {
+      if (path === "") continue
+      stat.files += 1
+      stat.newFiles += 1
+      stat.insertions += await countNewFileLines(join(worktree, path))
+    }
+    return stat
   }
 
   async isWorktreeRegistered(
@@ -350,6 +390,22 @@ async function readStream(
 ): Promise<string> {
   if (stream === undefined) return ""
   return await new Response(stream).text()
+}
+
+async function countNewFileLines(path: string): Promise<number> {
+  try {
+    const stats = await lstat(path)
+    if (!stats.isFile() || stats.size > MAX_NEW_FILE_LINE_COUNT_BYTES) return 0
+    const content = await readFile(path)
+    if (content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return 0
+    let lines = 0
+    for (const byte of content) {
+      if (byte === 10) lines += 1
+    }
+    return content.length > 0 && content[content.length - 1] !== 10 ? lines + 1 : lines
+  } catch {
+    return 0
+  }
 }
 
 function canonicalPath(path: string): string {

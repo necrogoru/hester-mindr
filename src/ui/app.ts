@@ -3,6 +3,7 @@ import type { TaskService } from "../app/task-service.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
+import type { DiffStatService } from "../app/diff-stat-service.ts"
 import type { AppConfig } from "../config/config.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
@@ -13,6 +14,7 @@ export interface AppServices {
   projectService: ProjectService
   taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
+  diffStatService: DiffStatService
   clipboard: ClipboardClient
   config: AppConfig
   repositoryContext?: string
@@ -56,6 +58,7 @@ export class HesterMindrApp {
         projectService: this.services.projectService,
         taskWorkflowService: this.services.taskWorkflowService,
         executionService: this.services.executionService,
+        diffStatService: this.services.diffStatService,
         clipboard: this.services.clipboard,
         logger: this.services.logger,
         onQuit: () => this.shutdown(),
@@ -64,6 +67,7 @@ export class HesterMindrApp {
       renderer.root.add(board)
       board.refresh(await this.services.projectService.getProjectAvailability())
       if (this.services.initialAction === "new-task") board.openNewTask()
+      void this.refreshBoard()
 
       this.timer = setInterval(() => {
         void this.refreshBoard()
@@ -89,6 +93,7 @@ export class HesterMindrApp {
       const [, availability] = await Promise.all([
         this.services.executionService.refreshAll(),
         this.services.projectService.getProjectAvailability(),
+        this.services.diffStatService.refreshAll(),
       ])
       board.refresh(availability)
     } catch (error) {

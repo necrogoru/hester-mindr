@@ -293,3 +293,58 @@ describe("BunGitClient.isWorktreeRegistered", () => {
     expect(await git.isWorktreeRegistered(root, worktree)).toBe(false)
   })
 })
+
+describe("BunGitClient.getDiffStat", () => {
+  async function commitAll(repository: string, message: string): Promise<void> {
+    await runGit(["-C", repository, "add", "-A"])
+    await runGit([
+      "-C",
+      repository,
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "user.name=Test",
+      "commit",
+      "-q",
+      "-m",
+      message,
+    ])
+  }
+
+  test("counts committed, uncommitted, and new files against the merge base", async () => {
+    await runGit(["init", "-q", "-b", "main", root])
+    writeFileSync(join(root, "a.txt"), "1\n2\n3\n", "utf8")
+    writeFileSync(join(root, "gone.txt"), "x\ny\n", "utf8")
+    await commitAll(root, "init")
+    const worktree = join(root, ".herdr", "worktrees", "task-001-diff-a1b2c3")
+    await git.createWorktree({
+      repository: root,
+      path: worktree,
+      branch: "agent/task-001-diff-a1b2c3",
+      baseBranch: "main",
+    })
+
+    writeFileSync(join(worktree, "a.txt"), "1\nchanged\n3\n", "utf8")
+    await commitAll(worktree, "change a")
+    rmSync(join(worktree, "gone.txt"))
+    writeFileSync(join(worktree, "staged.txt"), "s1\ns2\n", "utf8")
+    await runGit(["-C", worktree, "add", "staged.txt"])
+    writeFileSync(join(worktree, "new.txt"), "n1\nn2", "utf8")
+    writeFileSync(join(worktree, "bin.dat"), new Uint8Array([0, 1, 10, 2, 10]))
+    writeFileSync(join(root, ".git", "info", "exclude"), "ignored.txt\n", { flag: "a" })
+    writeFileSync(join(worktree, "ignored.txt"), "i1\ni2\ni3\n", "utf8")
+    writeFileSync(join(root, "main-only.txt"), "m1\nm2\nm3\nm4\nm5\n", "utf8")
+    await commitAll(root, "main moves ahead")
+
+    expect(await git.getDiffStat(worktree, "main")).toEqual({
+      files: 5,
+      newFiles: 3,
+      insertions: 5,
+      deletions: 3,
+    })
+  })
+
+  test("returns undefined when the worktree no longer exists", async () => {
+    expect(await git.getDiffStat(join(root, "missing"), "main")).toBeUndefined()
+  })
+})

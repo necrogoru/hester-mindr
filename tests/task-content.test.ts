@@ -43,6 +43,19 @@ describe("task content", () => {
     expect(details).toContain("Workspace closed: no")
   })
 
+  test("shows the diff against the base branch when known", () => {
+    const details = formatTaskDetails(task, execution, {
+      files: 5,
+      newFiles: 2,
+      insertions: 1200,
+      deletions: 34,
+      baseBranch: "main",
+    })
+
+    expect(details).toContain("  Diff: +1,200 -34 in 5 files (2 new) vs main")
+    expect(formatTaskDetails(task, execution)).not.toContain("Diff:")
+  })
+
   test("shows cancellation cleanup state and failure details", () => {
     const details = formatTaskDetails(task, {
       ...execution,

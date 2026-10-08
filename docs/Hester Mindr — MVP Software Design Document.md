@@ -52,6 +52,7 @@ Use a layered architecture:
 │ TaskService                 │
 │ TaskWorkflowService         │
 │ ExecutionService            │
+│ DiffStatService             │
 └──────────────┬──────────────┘
                │
       ┌────────┴────────┐
@@ -86,12 +87,14 @@ hester-mindr/
 │   │   ├── task-service.ts
 │   │   ├── task-workflow-service.ts
 │   │   ├── execution-service.ts
+│   │   ├── diff-stat-service.ts
 │   │   └── prompt-builder.ts
 │   │
 │   ├── domain/
 │   │   ├── project.ts
 │   │   ├── task.ts
 │   │   ├── execution.ts
+│   │   ├── diff-stat.ts
 │   │   └── agent.ts
 │   │
 │   ├── infrastructure/
@@ -412,8 +415,18 @@ interface GitClient {
   hasUncommittedChanges(
     worktree: string
   ): Promise<boolean>
+
+  getDiffStat(
+    worktree: string,
+    baseBranch: string
+  ): Promise<DiffStat | undefined>
 }
 ```
+
+`getDiffStat` measures a task worktree against `git merge-base <baseBranch> HEAD`, not against the
+base branch tip, so commits that land on the base branch later are never attributed to the task. It
+counts committed, staged, unstaged, and untracked (non-ignored) changes, and runs with
+`--no-optional-locks` because it is polled while the agent is working in the same worktree.
 
 `resolveRepositoryRoot` returns the canonical root of the repository containing `path`, or
 `undefined` when `path` is not inside a repository. Inside a linked worktree it returns the main
@@ -586,6 +599,9 @@ unknown   →  unknown
 
 The UI can periodically refresh active agent statuses.
 
+`DiffStatService` refreshes on the same tick and keeps each task's diff against its project base
+branch in memory only; it is derived from Git and never persisted.
+
 Do not persist status on every refresh unless the domain state meaningfully changes.
 
 When an execution's Herdr workspace is missing, opening it requires its recorded worktree to remain
@@ -628,6 +644,9 @@ Main board:
 │ ↑↓ Navigate  Enter Open  v View  n New Task  h Hold  c Cancel  d Delete  D Done  q Quit│
 └─────────────────────────────────────────────────────────────┘
 ```
+
+A task whose worktree still exists appends its diff against the base branch, GitHub-style:
+`+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's share).
 
 Principles:
 

@@ -3,13 +3,17 @@ import { basename } from "node:path"
 import type { Project } from "../domain/project.ts"
 import type { Task, TaskStatus } from "../domain/task.ts"
 import type { TaskExecution } from "../domain/execution.ts"
+import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskService } from "../app/task-service.ts"
+import type { DiffStatService } from "../app/diff-stat-service.ts"
+import { formatDiffSummary } from "./diff-stat-format.ts"
 
 export interface TaskRow {
   key: string
   task: Task
   execution?: TaskExecution
+  diff?: BranchDiffStat
   marker: string
   display: string
 }
@@ -106,10 +110,12 @@ export class TaskListView {
   private rows: TaskRow[] = []
   private selectedIndex = 0
   private availability = new Map<string, boolean>()
+  private displayWidth = 0
 
   constructor(
     private readonly taskService: TaskService,
     private readonly projectService: ProjectService,
+    private readonly diffStats?: Pick<DiffStatService, "getDiffStat">,
   ) {}
 
   refresh(availability?: ReadonlyMap<string, boolean>): void {
@@ -141,6 +147,7 @@ export class TaskListView {
             key: taskKey(repository, task.id),
             task,
             execution,
+            diff: execution === undefined ? undefined : this.diffStats?.getDiffStat(execution.id),
             marker: markerFor(task.status),
             display: formatRow(task, execution),
           }
@@ -154,6 +161,7 @@ export class TaskListView {
       }
     })
     this.rows = this.groups.flatMap((group) => group.rows)
+    this.displayWidth = Math.max(0, ...this.rows.map((row) => row.display.length))
     this.selectByKey(previousKey)
   }
 
@@ -190,7 +198,7 @@ export class TaskListView {
   }
 
   line(row: TaskRow): string {
-    return `${this.isSelected(row) ? "> " : "  "}${row.display}`
+    return `${this.isSelected(row) ? "> " : "  "}${padEnd(row.display, this.displayWidth)}`
   }
 
   renderableId(row: TaskRow): string {
@@ -200,7 +208,7 @@ export class TaskListView {
   signature(): string {
     const groups = this.groups.map((group) =>
       `${group.repository}:${group.name}:${String(group.available)}\n${group.rows
-        .map((row) => `${row.key}:${row.display}`)
+        .map((row) => `${row.key}:${row.display}:${row.diff ? formatDiffSummary(row.diff) : ""}`)
         .join("\n")}`,
     )
     return `${this.selectedIndex}\n${groups.join("\n")}`

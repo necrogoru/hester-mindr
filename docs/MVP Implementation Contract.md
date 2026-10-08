@@ -104,6 +104,13 @@ export const ACTIVE_EXECUTION_STATUSES: readonly ExecutionStatus[]
 export function isTerminalExecutionStatus(status: ExecutionStatus): boolean
 ```
 
+`src/domain/diff-stat.ts`:
+
+```ts
+export interface DiffStat { files: number; newFiles: number; insertions: number; deletions: number }
+export interface BranchDiffStat extends DiffStat { baseBranch: string }
+```
+
 `src/domain/agent.ts`:
 
 ```ts
@@ -138,7 +145,8 @@ export interface RemoveWorktreeInput {
 export interface WorktreeIdentity { executionId: string; branch: string }
 ```
 
-Add `removeWorktree(input: RemoveWorktreeInput): Promise<void>` to `GitClient`.
+Add `removeWorktree(input: RemoveWorktreeInput): Promise<void>` and
+`getDiffStat(worktree: string, baseBranch: string): Promise<DiffStat | undefined>` to `GitClient`.
 
 Behavior:
 
@@ -172,6 +180,14 @@ Behavior:
   `path` to be one direct child of `<repository>/.herdr/worktrees/`; verify it is listed by
   `git worktree list --porcelain` with the recorded branch and execution suffix; refuse dirty
   removal unless `allowDirty` is true; and retain the branch.
+- `getDiffStat(worktree, baseBranch)`: return `undefined` when `<worktree>/.git` is absent. Otherwise,
+  with `--no-optional-locks` so polling never takes the agent's index lock, resolve
+  `git merge-base <baseBranch> HEAD` and sum `git diff --numstat --summary <merge-base>` (committed,
+  staged, and unstaged changes; binary files count as files with zero lines; `create mode` summary
+  lines count as new files). Add `git ls-files --others --exclude-standard -z` as new files whose
+  lines are counted in-process; binary files (NUL in the first 8000 bytes), non-regular files, and
+  files over 1 MiB count as files with zero lines. Commits that land on the base branch after the
+  merge base are never counted. Non-zero exits throw `GitCommandError`.
 
 ### 3.2 Herdr (`src/infrastructure/herdr/herdr-client.ts`)
 
@@ -363,7 +379,14 @@ Constructors:
 new ProjectService(repository, git, config, now?)
 new TaskService(repository, now?)
 new ExecutionService({ repository, git, herdr, agents, config, logger, now?, createExecutionId? })
+new DiffStatService({ repository, git, config, logger })
 ```
+
+`DiffStatService` keeps an in-memory map of `BranchDiffStat` by execution ID for the latest
+execution of every task whose worktree was not removed, using the project's `baseBranch` (falling
+back to `config.baseBranch`). `refreshAll()` shares one in-flight run between overlapping callers.
+A Git failure keeps the last known stat and is logged once per execution as `diff-stat.failed`; a
+missing worktree drops the stat. Stats are never persisted.
 
 ## 5. UI contract
 
@@ -401,7 +424,8 @@ const projectService = new ProjectService(repository, git, config)
 const taskService = new TaskService(repository)
 const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
 const taskWorkflowService = new TaskWorkflowService({ taskService, executionService, projectService })
-await new HesterMindrApp({ projectService, taskService, taskWorkflowService, executionService, config, logger, configPath, stateDir }).run()
+const diffStatService = new DiffStatService({ repository, git, config, logger })
+await new HesterMindrApp({ projectService, taskService, taskWorkflowService, executionService, diffStatService, config, logger, configPath, stateDir }).run()
 ```
 
 5. If `loadConfig` or `repository.load()` throws, render a readable error to the terminal and
@@ -441,6 +465,7 @@ export interface AppServices {
   taskService: TaskService
   taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
+  diffStatService: DiffStatService
   config: AppConfig
   logger: Logger
   configPath: string
@@ -454,8 +479,8 @@ export class HesterMindrApp {
 
 - Creates the `CliRenderer` (`exitOnCtrlC: true`), mounts the `Board`, starts a refresh timer,
   and destroys the renderer on quit.
-- Refresh loop: every 3000ms call `executionService.refreshAll()`, then re-render if anything
-  changed. Wrap refresh in try/catch and log failures; never crash the UI.
+- Refresh loop: once on mount and every 3000ms call `executionService.refreshAll()` and
+  `diffStatService.refreshAll()`, then re-render if anything changed. Wrap refresh in try/catch and log failures; never crash the UI.
 
 ### 5.3 Board (`src/ui/board.ts`)
 
@@ -468,6 +493,12 @@ export class HesterMindrApp {
   - cancelled: `× TASK-005  Remove old endpoint  Cancelled`
   - done: `✓ TASK-001  Add pagination  Done`
 - Selected row is visibly highlighted (inverse or `>` prefix) and readable without color.
+- A task whose latest execution has a known diff stat appends it GitHub-style after the row text:
+  `+6,196 -209 ■■■■■`, with insertions green, deletions red, and five blocks split by
+  `floor(share * 5)` per side, the remainder neutral. Row text is padded to a common width so the
+  diff column aligns, and only the row text is inverted when selected. The numbers carry the
+  information; color only reinforces it. The details view shows
+  `Diff: +1,200 -34 in 5 files (2 new) vs main`.
 - Footer shows the available keys for the current selection, e.g.
   `↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):

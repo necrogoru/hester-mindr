@@ -1,6 +1,8 @@
 import type { TaskExecution } from "../domain/execution.ts"
 import type { Task } from "../domain/task.ts"
+import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import { buildTaskPrompt } from "../app/prompt-builder.ts"
+import { formatDiffDetails } from "./diff-stat-format.ts"
 
 export interface CopyOption {
   key: string
@@ -8,7 +10,11 @@ export interface CopyOption {
   text: string
 }
 
-export function formatTaskDetails(task: Task, execution: TaskExecution | undefined): string {
+export function formatTaskDetails(
+  task: Task,
+  execution: TaskExecution | undefined,
+  diff?: BranchDiffStat,
+): string {
   const lines: Array<string | undefined> = [
     `ID: ${task.id}`,
     `Repository: ${task.repository}`,
@@ -29,6 +35,7 @@ export function formatTaskDetails(task: Task, execution: TaskExecution | undefin
       `  ID: ${execution.id}`,
       `  Status: ${execution.status}`,
       `  Branch: ${execution.branch}`,
+      diff !== undefined ? `  Diff: ${formatDiffDetails(diff)}` : undefined,
       `  Worktree: ${execution.worktreePath}`,
       `  Worktree removed: ${execution.worktreeRemoved === true ? "yes" : "no"}`,
       `  Workspace: ${execution.workspaceId !== "" ? execution.workspaceId : "(none)"}`,
@@ -58,9 +65,10 @@ export function formatTaskDetails(task: Task, execution: TaskExecution | undefin
 export function buildCopyOptions(
   task: Task,
   execution: TaskExecution | undefined,
+  diff?: BranchDiffStat,
 ): CopyOption[] {
   const options: CopyOption[] = [
-    { key: "c", label: "all", text: formatTaskDetails(task, execution) },
+    { key: "c", label: "all", text: formatTaskDetails(task, execution, diff) },
     { key: "t", label: "title", text: task.title },
     { key: "d", label: "description", text: task.description },
     { key: "p", label: "prompt", text: buildTaskPrompt(task) },

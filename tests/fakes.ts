@@ -1,6 +1,7 @@
 import type { AgentKind, AgentStartContext, AgentStatus } from "../src/domain/agent.ts"
 import type { Task } from "../src/domain/task.ts"
 import type { Project } from "../src/domain/project.ts"
+import type { DiffStat } from "../src/domain/diff-stat.ts"
 import {
   ACTIVE_EXECUTION_STATUSES,
   type TaskExecution,
@@ -198,6 +199,9 @@ export class FakeGitClient implements GitClient {
     expected?: WorktreeIdentity
   }> = []
   readonly hasUncommittedChangesCalls: string[] = []
+  readonly diffStats = new Map<string, DiffStat>()
+  readonly diffStatErrors = new Map<string, Error>()
+  readonly getDiffStatCalls: Array<{ worktree: string; baseBranch: string }> = []
 
   async validateRepository(path: string): Promise<void> {
     this.validateRepositoryCalls.push(path)
@@ -261,6 +265,14 @@ export class FakeGitClient implements GitClient {
       throw this.uncommittedChangesError
     }
     return this.uncommittedChangesResult
+  }
+
+  async getDiffStat(worktree: string, baseBranch: string): Promise<DiffStat | undefined> {
+    this.getDiffStatCalls.push({ worktree, baseBranch })
+    const error = this.diffStatErrors.get(worktree)
+    if (error !== undefined) throw error
+    const stat = this.diffStats.get(worktree)
+    return stat === undefined ? undefined : { ...stat }
   }
 }
 

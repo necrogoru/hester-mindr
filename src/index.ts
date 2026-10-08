@@ -17,6 +17,7 @@ import { TaskService } from "./app/task-service.ts"
 import { ProjectService } from "./app/project-service.ts"
 import { TaskWorkflowService } from "./app/task-workflow-service.ts"
 import { ExecutionService } from "./app/execution-service.ts"
+import { DiffStatService } from "./app/diff-stat-service.ts"
 import { resolveSessionRepository } from "./app/repository-resolver.ts"
 import { resolvePluginRepositoryContext } from "./app/herdr-plugin-context.ts"
 import { HesterMindrApp } from "./ui/app.ts"
@@ -85,12 +86,14 @@ async function main(): Promise<void> {
   const projectService = new ProjectService(repository, git, config)
   const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
   const taskWorkflowService = new TaskWorkflowService(projectService, taskService, executionService)
+  const diffStatService = new DiffStatService({ repository, git, config, logger })
 
   await new HesterMindrApp({
     taskService,
     projectService,
     taskWorkflowService,
     executionService,
+    diffStatService,
     clipboard,
     config,
     repositoryContext,

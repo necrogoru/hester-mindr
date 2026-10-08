@@ -1,15 +1,19 @@
 import {
   BoxRenderable,
   ScrollBoxRenderable,
+  StyledText,
   TextRenderable,
   TextAttributes,
+  fg,
   type CliRenderer,
   type KeyEvent,
+  type TextChunk,
 } from "@opentui/core"
 import type { TaskService } from "../app/task-service.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
+import type { DiffStatService } from "../app/diff-stat-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import { TaskListView, styledTaskLine, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
@@ -20,6 +24,8 @@ import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-cont
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import type { Project } from "../domain/project.ts"
+import type { DiffStat } from "../domain/diff-stat.ts"
+import { diffBlocks, formatDeletions, formatInsertions } from "./diff-stat-format.ts"
 
 export interface BoardOptions {
   renderer: CliRenderer
@@ -28,6 +34,7 @@ export interface BoardOptions {
   projectService: ProjectService
   taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
+  diffStatService: DiffStatService
   clipboard: ClipboardClient
   logger: Logger
   onQuit: () => void
@@ -56,8 +63,31 @@ const HELP_TEXT = [
   "q / Esc  quit",
 ].join("\n")
 
+const DIFF_ADDED_COLOR = "#3fb950"
+const DIFF_DELETED_COLOR = "#f85149"
+const DIFF_NEUTRAL_COLOR = "#484f58"
+const DIFF_BLOCK = "■"
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function diffChunks(stat: DiffStat): TextChunk[] {
+  const blocks = diffBlocks(stat.insertions, stat.deletions)
+  return [
+    plainChunk("  "),
+    fg(DIFF_ADDED_COLOR)(formatInsertions(stat)),
+    plainChunk(" "),
+    fg(DIFF_DELETED_COLOR)(formatDeletions(stat)),
+    plainChunk(" "),
+    fg(DIFF_ADDED_COLOR)(DIFF_BLOCK.repeat(blocks.added)),
+    fg(DIFF_DELETED_COLOR)(DIFF_BLOCK.repeat(blocks.deleted)),
+    fg(DIFF_NEUTRAL_COLOR)(DIFF_BLOCK.repeat(blocks.neutral)),
+  ]
+}
+
+function plainChunk(text: string, attributes: number = TextAttributes.NONE): TextChunk {
+  return { __isChunk: true, text, attributes }
 }
 
 export class Board extends BoxRenderable {
@@ -66,6 +96,7 @@ export class Board extends BoxRenderable {
   private readonly projectService: ProjectService
   private readonly taskWorkflowService: TaskWorkflowService
   private readonly executionService: ExecutionService
+  private readonly diffStatService: DiffStatService
   private readonly clipboard: ClipboardClient
   private readonly logger: Logger
   private readonly onQuit: () => void
@@ -98,11 +129,16 @@ export class Board extends BoxRenderable {
     this.projectService = options.projectService
     this.taskWorkflowService = options.taskWorkflowService
     this.executionService = options.executionService
+    this.diffStatService = options.diffStatService
     this.clipboard = options.clipboard
     this.logger = options.logger
     this.onQuit = options.onQuit
     this.repositoryContext = options.repositoryContext
-    this.view = new TaskListView(options.taskService, options.projectService)
+    this.view = new TaskListView(
+      options.taskService,
+      options.projectService,
+      options.diffStatService,
+    )
 
     this.add(
       new TextRenderable(this.renderer, {
@@ -232,10 +268,15 @@ export class Board extends BoxRenderable {
 
   private rowRenderable(row: TaskRow): TextRenderable {
     const selected = this.view.isSelected(row)
+    // Only the task text is inverted so the diff keeps its colors on the selected row.
+    const line = styledTaskLine(row, this.view.line(row)).chunks.map((chunk) => ({
+      ...chunk,
+      attributes: (chunk.attributes ?? TextAttributes.NONE) |
+        (selected ? TextAttributes.INVERSE : TextAttributes.NONE),
+    }))
     return new TextRenderable(this.renderer, {
       id: this.view.renderableId(row),
-      content: styledTaskLine(row, this.view.line(row)),
-      attributes: selected ? TextAttributes.INVERSE : TextAttributes.NONE,
+      content: new StyledText(row.diff ? [...line, ...diffChunks(row.diff)] : line),
     })
   }
 
@@ -613,12 +654,15 @@ export class Board extends BoxRenderable {
     if (!row) return
     const execution = this.executionService.getExecutionForTask(row.task.id, row.task.repository)
     this.modal = "details"
-    this.details.open(row.task, execution)
+    this.details.open(
+      row.task,
+      execution,
+      execution ? this.diffStatService.getDiffStat(execution.id) : undefined,
+    )
   }
 
   private refreshNow(): void {
-    void this.executionService
-      .refreshAll()
+    void Promise.all([this.executionService.refreshAll(), this.diffStatService.refreshAll()])
       .then(() => {
         this.refresh()
         this.setStatus("Refreshed.")

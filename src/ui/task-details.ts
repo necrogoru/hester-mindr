@@ -7,6 +7,7 @@ import {
 } from "@opentui/core"
 import type { Task } from "../domain/task.ts"
 import type { TaskExecution } from "../domain/execution.ts"
+import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import {
   buildCopyOptions,
@@ -75,9 +76,9 @@ export class TaskDetailsDialog extends BoxRenderable {
     this.add(this.hint)
   }
 
-  open(task: Task, execution: TaskExecution | undefined): void {
-    this.content.content = formatTaskDetails(task, execution)
-    this.options = buildCopyOptions(task, execution)
+  open(task: Task, execution: TaskExecution | undefined, diff?: BranchDiffStat): void {
+    this.content.content = formatTaskDetails(task, execution, diff)
+    this.options = buildCopyOptions(task, execution, diff)
     this.status.content = ""
     this.hint.content = `↑↓ scroll · ${this.options.map((option) => `${option.key} ${option.label}`).join(" · ")} · Esc close`
     this.scroll.scrollTo(0)

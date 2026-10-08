@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { ProjectService } from "../src/app/project-service.ts"
 import { TaskService } from "../src/app/task-service.ts"
+import { DiffStatService } from "../src/app/diff-stat-service.ts"
+import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { TaskListView, styledTaskLine, taskStatusColor, type TaskRow } from "../src/ui/task-list.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
@@ -162,5 +164,58 @@ describe("TaskListView", () => {
     expect(view.getProjectGroups()[0]?.available).toBe(false)
     expect(view.getProjectGroups()[0]?.repository).toBe("/missing/repo")
     expect(view.getRows()[0]?.display).toContain("Pending")
+  })
+
+  test("attaches the latest diff stat and aligns the diff column across rows", async () => {
+    const repository = new InMemoryTaskRepository()
+    const git = new FakeGitClient()
+    const taskService = new TaskService(repository)
+    const projectService = new ProjectService(repository, git, { baseBranch: "main" })
+    const diffStatService = new DiffStatService({
+      repository,
+      git,
+      config: { baseBranch: "main" },
+      logger: new NullLogger(),
+    })
+    const shop = "/repos/shop"
+    for (const [id, title, status] of [
+      ["TASK-001", "Short", "in_progress"],
+      ["TASK-002", "A pending task", "pending"],
+    ] as const) {
+      await repository.upsertTask({
+        id,
+        repository: shop,
+        title,
+        description: "",
+        status,
+        createdAt: FIXED_ISO,
+        updatedAt: FIXED_ISO,
+      })
+    }
+    const running = execution(shop, "TASK-001", "running")
+    await repository.upsertExecution(running)
+    git.diffStats.set(running.worktreePath, { files: 2, newFiles: 1, insertions: 40, deletions: 2 })
+    await diffStatService.refreshAll()
+
+    const view = new TaskListView(taskService, projectService, diffStatService)
+    view.refresh()
+
+    const withDiff = view.getRows().find((row) => row.task.id === "TASK-001")
+    const withoutDiff = view.getRows().find((row) => row.task.id === "TASK-002")
+    expect(withDiff?.diff).toEqual({
+      files: 2,
+      newFiles: 1,
+      insertions: 40,
+      deletions: 2,
+      baseBranch: "main",
+    })
+    expect(withoutDiff?.diff).toBeUndefined()
+    expect(withDiff && view.line(withDiff).length).toBe(withoutDiff && view.line(withoutDiff).length)
+
+    const before = view.signature()
+    git.diffStats.set(running.worktreePath, { files: 2, newFiles: 1, insertions: 41, deletions: 2 })
+    await diffStatService.refreshAll()
+    view.refresh()
+    expect(view.signature()).not.toBe(before)
   })
 })
