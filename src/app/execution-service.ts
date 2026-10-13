@@ -429,7 +429,16 @@ export class ExecutionService {
       return execution
     }
 
-    const nextStatus = mapAgentStatus(agentStatus)
+    let nextStatus = mapAgentStatus(agentStatus)
+    if (nextStatus === "unknown") {
+      try {
+        if (!(await this.deps.herdr.isAgentPresent(execution.agent.name))) {
+          nextStatus = "stopped"
+        }
+      } catch (error) {
+        this.deps.logger.error("agent.presence.failed", this.fields(execution), error)
+      }
+    }
     if (nextStatus === execution.status) return execution
 
     const timestamp = this.nowIso()

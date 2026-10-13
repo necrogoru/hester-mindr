@@ -392,6 +392,61 @@ describe("status mapping", () => {
 })
 
 describe("ExecutionService.refresh", () => {
+  test("marks an unknown execution stopped when Herdr confirms its agent is absent", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Orphaned run", description: "" })
+    const execution = makeExecution({
+      id: "exec-orphaned",
+      repository: "/repo",
+      taskId: task.id,
+      status: "unknown",
+    })
+    await h.repository.upsertTask({
+      ...task,
+      status: "in_progress",
+      activeExecutionId: execution.id,
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentStatus = "unknown"
+    h.herdr.agentPresent = false
+
+    const refreshed = await h.service.refresh(task.id, "/repo")
+
+    expect(refreshed?.status).toBe("stopped")
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)).toBeUndefined()
+    expect(h.repository.getTask("/repo", task.id)).toMatchObject({
+      status: "pending",
+      activeExecutionId: undefined,
+    })
+    await h.taskService.deleteTask("/repo", task.id)
+    expect(h.repository.getTask("/repo", task.id)).toBeUndefined()
+  })
+
+  test("keeps an unknown execution active when Herdr cannot verify agent presence", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Unverified run", description: "" })
+    const execution = makeExecution({
+      id: "exec-unverified",
+      repository: "/repo",
+      taskId: task.id,
+      status: "unknown",
+    })
+    await h.repository.upsertTask({
+      ...task,
+      status: "in_progress",
+      activeExecutionId: execution.id,
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentStatus = "unknown"
+    h.herdr.isAgentPresentError = new Error("Herdr unavailable")
+
+    const refreshed = await h.service.refresh(task.id, "/repo")
+
+    expect(refreshed?.status).toBe("unknown")
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(execution.id)
+    expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe(execution.id)
+  })
+
   test("agent refresh does not release an On Hold task", async () => {
     const h = createHarness()
     const task = await h.taskService.createTask("/repo", { title: "Hold refresh", description: "" })
