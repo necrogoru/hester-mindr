@@ -658,7 +658,9 @@ scrolling list. The title column fits the terminal width (capped at 60 cells, ne
 truncates with `…`; the board re-lays out when the terminal resizes. The selected row has a `>`
 cursor and a full-row background highlight. The header, status line, and footer keep their height
 and only the task list shrinks, so short terminals scroll the list instead of squeezing the chrome.
-The footer wraps between key hints, never between a key and its label.
+Keyboard navigation follows the selection: moving it off-screen scrolls the list by the minimum
+needed to reveal the selected row, and a refresh, resize, or status change keeps the selected row
+visible. The footer wraps between key hints, never between a key and its label.
 
 A task whose worktree still exists shows its diff against the base branch in the `DIFF` column,
 GitHub-style: `+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's

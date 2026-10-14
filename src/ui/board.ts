@@ -90,8 +90,10 @@ export class Board extends BoxRenderable {
   private readonly help: BoxRenderable
   private readonly keyListener: (key: KeyEvent) => void
   private readonly resizeListener: () => void
+  private readonly frameListener: () => void
   private modal: Modal = null
   private signature = ""
+  private pendingScrollId: string | null = null
 
   constructor(options: BoardOptions) {
     super(options.renderer, {
@@ -211,12 +213,15 @@ export class Board extends BoxRenderable {
       this.refresh()
     }
     this.renderer.on(CliRenderEvents.RESIZE, this.resizeListener)
+    this.frameListener = () => this.applyPendingScroll()
+    this.renderer.on(CliRenderEvents.FRAME, this.frameListener)
     this.setStatus("Ready")
   }
 
   override destroy(): void {
     this.renderer.keyInput.off("keypress", this.keyListener)
     this.renderer.off(CliRenderEvents.RESIZE, this.resizeListener)
+    this.renderer.off(CliRenderEvents.FRAME, this.frameListener)
     super.destroy()
   }
 
@@ -268,11 +273,17 @@ export class Board extends BoxRenderable {
     }
 
     const selected = this.view.getSelectedRow()
-    if (selected) {
-      const id = this.view.renderableId(selected)
-      if (this.sections.getRenderable(id)) {
-        this.sections.scrollChildIntoView(id)
-      }
+    this.pendingScrollId = selected ? this.view.renderableId(selected) : null
+    this.renderer.requestRender()
+  }
+
+  // Rows have no layout until the next frame, so scroll only once the frame that added them has rendered.
+  private applyPendingScroll(): void {
+    const id = this.pendingScrollId
+    if (id === null) return
+    this.pendingScrollId = null
+    if (this.sections.getRenderable(id)) {
+      this.sections.scrollChildIntoView(id)
     }
   }
 

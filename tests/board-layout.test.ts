@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { createTestRenderer } from "@opentui/core/testing"
+import { createTestRenderer, KeyCodes } from "@opentui/core/testing"
 import { TaskService } from "../src/app/task-service.ts"
 import { ProjectService } from "../src/app/project-service.ts"
 import { ExecutionService } from "../src/app/execution-service.ts"
@@ -45,6 +45,7 @@ async function seededServices() {
     logger,
   })
   return {
+    repository,
     taskService,
     projectService,
     executionService,
@@ -110,5 +111,45 @@ describe("board layout", () => {
     expect(row("↑↓ Navigate")).toBe(row("Ready") + 2)
     expect(lines[row("↑↓ Navigate")]).toContain("D Done")
     expect(lines[row("↑↓ Navigate") + 1]).toContain("r Refresh  ? Help  q Quit")
+  })
+
+  test("scrolls the list to keep the selected row visible", async () => {
+    const setup = await createTestRenderer({ width: 70, height: 16 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const services = await seededServices()
+    for (let index = 3; index <= 20; index++) {
+      await services.repository.upsertTask({
+        id: `TASK-${String(index).padStart(3, "0")}`,
+        repository: "/repos/shop",
+        title: `Task ${index}`,
+        description: "",
+        status: "pending",
+        createdAt: FIXED_ISO,
+        updatedAt: FIXED_ISO,
+      })
+    }
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+
+    const sections = board.findDescendantById("board-sections") as unknown as { scrollTop: number }
+    expect(sections.scrollTop).toBe(0)
+
+    await setup.mockInput.pressKeys(Array.from({ length: 15 }, () => KeyCodes.ARROW_DOWN), 0)
+    await setup.flush()
+
+    const frame = setup.captureCharFrame()
+    expect(sections.scrollTop).toBeGreaterThan(0)
+    expect(frame.split("\n").some((line) => line.includes(">") && line.includes("TASK-016"))).toBe(true)
+
+    const scrolled = sections.scrollTop
+    await setup.mockInput.pressKeys([KeyCodes.ARROW_UP], 0)
+    await setup.flush()
+    expect(sections.scrollTop).toBe(scrolled)
+    expect(
+      setup.captureCharFrame().split("\n").some((line) => line.includes(">") && line.includes("TASK-015")),
+    ).toBe(true)
   })
 })

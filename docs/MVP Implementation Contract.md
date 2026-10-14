@@ -512,7 +512,10 @@ export class HesterMindrApp {
   Keys are brighter than their labels. When the terminal is too narrow for one line the footer
   wraps between hints (`src/ui/key-hints.ts`), never splitting a key from its label.
 - The header, status line, and footer never shrink; the task list takes the remaining rows and
-  scrolls.
+  scrolls, following the selection so the selected row stays visible. Moving the selection to an
+  off-screen row scrolls the list by the minimum needed to reveal it; moving within the visible rows
+  does not scroll. A refresh, resize, or status change that rebuilds the rows keeps the selected row
+  visible.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
   - `up`/`k` previous task, `down`/`j` next task
   - `return` open: if the task has an execution, call
