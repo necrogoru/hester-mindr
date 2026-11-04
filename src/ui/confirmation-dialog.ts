@@ -1,5 +1,8 @@
 import { BoxRenderable, TextRenderable, type CliRenderer, type KeyEvent } from "@opentui/core"
 
+// Solid surface shared with the other modals so the board never shows through the prompt.
+const DIALOG_BACKGROUND = "#282a36"
+
 export class ConfirmationDialog extends BoxRenderable {
   private readonly message: TextRenderable
   private resolve: ((value: boolean) => void) | undefined
@@ -14,6 +17,7 @@ export class ConfirmationDialog extends BoxRenderable {
       width: "60%",
       height: 7,
       zIndex: 100,
+      backgroundColor: DIALOG_BACKGROUND,
       border: true,
       borderStyle: "rounded",
       title: "Confirm",
@@ -27,6 +31,7 @@ export class ConfirmationDialog extends BoxRenderable {
       content: "",
       width: "100%",
       wrapMode: "word",
+      bg: DIALOG_BACKGROUND,
     })
     this.add(this.message)
     this.add(
@@ -34,6 +39,7 @@ export class ConfirmationDialog extends BoxRenderable {
         id: "confirmation-hint",
         content: "y / Enter confirm · n / Esc cancel",
         fg: "#888888",
+        bg: DIALOG_BACKGROUND,
       }),
     )
   }

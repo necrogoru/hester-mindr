@@ -71,6 +71,9 @@ const HELP_TEXT = [
 
 // Board border and padding on both sides.
 const BOARD_CHROME_WIDTH = 4
+// Solid surface shared by the modal overlays so the board never shows through them.
+const MODAL_BACKGROUND = "#282a36"
+const HELP_TEXT_COLOR = "#e5e7eb"
 // The task list's vertical scrollbar.
 const SCROLLBAR_WIDTH = 1
 
@@ -208,12 +211,20 @@ export class Board extends BoxRenderable {
       width: "60%",
       height: "80%",
       zIndex: 100,
+      backgroundColor: MODAL_BACKGROUND,
       border: true,
       borderStyle: "rounded",
       title: "Help",
       padding: 1,
     })
-    this.help.add(new TextRenderable(this.renderer, { id: "board-help-text", content: HELP_TEXT }))
+    this.help.add(
+      new TextRenderable(this.renderer, {
+        id: "board-help-text",
+        content: HELP_TEXT,
+        bg: MODAL_BACKGROUND,
+        fg: HELP_TEXT_COLOR,
+      }),
+    )
 
     this.add(this.help)
     this.add(this.form)
