@@ -104,6 +104,8 @@ logs are written to `~/hester-mindr/logs/hester-mindr.log`.
 ```text
 ↑ / k    previous task
 ↓ / j    next task
+gg       first task
+G        last task
 Enter    open task/workspace, recreating a closed workspace when its worktree remains available
 v        view full task content
 n        new task (choose project)
@@ -112,7 +114,7 @@ a        start/retry a pending task or In Progress task with no active execution
 h        place on hold / release hold (does not stop the agent)
 c        cancel (stops agent and safely removes task worktree)
 d        delete task (not while active, with confirmation; any worktree and branch are kept)
-D        mark done
+D        mark done (the row moves to the end of its group and the cursor stays put)
 r        refresh
 ?        help
 q / Esc  quit

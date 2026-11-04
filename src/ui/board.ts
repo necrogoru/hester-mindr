@@ -13,11 +13,11 @@ import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
-import { TaskListView, type ProjectTaskGroup, type TaskRow } from "./task-list.ts"
+import { TaskListView, type ProjectTaskGroup, type RefreshSelection, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
-import { taskActionForKey } from "./board-keymap.ts"
+import { movementForKey, taskActionForKey, type BoardMove } from "./board-keymap.ts"
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
 import { BOARD_KEY_HINTS, styledKeyHints } from "./key-hints.ts"
@@ -44,6 +44,8 @@ const HELP_TEXT = [
   "",
   "↑ / k    previous task",
   "↓ / j    next task",
+  "gg       first task",
+  "G        last task",
   "Enter    open task or workspace",
   "v        view full task content",
   "n        new task",
@@ -94,6 +96,8 @@ export class Board extends BoxRenderable {
   private modal: Modal = null
   private signature = ""
   private pendingScrollId: string | null = null
+  // Vim's `gg` needs the previous key, so a first `g` stays armed for the next keystroke.
+  private gPending = false
 
   constructor(options: BoardOptions) {
     super(options.renderer, {
@@ -233,8 +237,8 @@ export class Board extends BoxRenderable {
     this.beginNewTask("host-action")
   }
 
-  refresh(availability?: ReadonlyMap<string, boolean>): boolean {
-    this.view.refresh(availability)
+  refresh(availability?: ReadonlyMap<string, boolean>, selection?: RefreshSelection): boolean {
+    this.view.refresh(availability, selection)
     const signature = this.view.signature()
     if (signature === this.signature) return false
     this.signature = signature
@@ -305,6 +309,8 @@ export class Board extends BoxRenderable {
   }
 
   private handleKey(key: KeyEvent): void {
+    // A key pressed in a dialog never completes a board shortcut, so `g` does not stay armed.
+    if (this.modal !== null) this.gPending = false
     if (this.modal === "project-picker") {
       if (this.projectPicker.handleKey(key)) {
         key.stopPropagation()
@@ -365,56 +371,67 @@ export class Board extends BoxRenderable {
       return
     }
 
-    switch (key.name) {
-      case "up":
-      case "k":
-        this.navigate(-1)
-        break
-      case "down":
-      case "j":
-        this.navigate(1)
-        break
-      case "return":
-        this.openSelected()
-        break
-      case "v":
-        this.viewSelected()
-        break
-      case "n":
-        this.beginNewTask("dashboard")
-        break
-      case "e":
-        this.editSelected()
-        break
-      case "a":
-        this.startSelected()
-        break
-      case "h":
-        this.toggleHoldSelected()
-        break
-      case "c":
-        this.cancelSelected()
-        break
-      case "r":
-        this.refreshNow()
-        break
-      case "?":
-        this.help.visible = true
-        this.modal = "help"
-        break
-      case "q":
-      case "escape":
-        this.onQuit()
-        break
-      default:
-        return
+    const { move, gPending } = movementForKey(key.name, key.shift, this.gPending)
+    this.gPending = gPending
+    if (move !== undefined) {
+      this.moveSelection(move)
+    } else {
+      switch (key.name) {
+        case "return":
+          this.openSelected()
+          break
+        case "v":
+          this.viewSelected()
+          break
+        case "n":
+          this.beginNewTask("dashboard")
+          break
+        case "e":
+          this.editSelected()
+          break
+        case "a":
+          this.startSelected()
+          break
+        case "h":
+          this.toggleHoldSelected()
+          break
+        case "c":
+          this.cancelSelected()
+          break
+        case "r":
+          this.refreshNow()
+          break
+        case "?":
+          this.help.visible = true
+          this.modal = "help"
+          break
+        case "q":
+        case "escape":
+          this.onQuit()
+          break
+        default:
+          return
+      }
     }
     key.stopPropagation()
     key.preventDefault()
   }
 
-  private navigate(delta: number): void {
-    if (this.view.move(delta)) this.renderRows()
+  private moveSelection(move: BoardMove): void {
+    switch (move) {
+      case "up":
+        if (this.view.move(-1)) this.renderRows()
+        break
+      case "down":
+        if (this.view.move(1)) this.renderRows()
+        break
+      case "top":
+        if (this.view.selectIndex(0)) this.renderRows()
+        break
+      case "bottom":
+        if (this.view.selectIndex(this.view.getRows().length - 1)) this.renderRows()
+        break
+    }
   }
 
   private beginNewTask(source: NewTaskSource): void {
@@ -469,6 +486,7 @@ export class Board extends BoxRenderable {
           this.refresh()
           return
         }
+        let selection: RefreshSelection | undefined
         try {
           const outcome = await this.taskWorkflowService.createAndStart(project.repository, result)
           if (outcome.error) {
@@ -476,10 +494,12 @@ export class Board extends BoxRenderable {
           } else {
             this.setStatus(`Started ${outcome.task.id}.`)
           }
+          // Focus the task that was just created instead of leaving the cursor on the old task.
+          selection = { task: { repository: outcome.task.repository, id: outcome.task.id } }
         } catch (error) {
           this.setStatus(errorMessage(error))
         }
-        this.refresh()
+        this.refresh(undefined, selection)
       })
   }
 
@@ -551,11 +571,14 @@ export class Board extends BoxRenderable {
       this.setStatus(`Cannot mark ${row.task.id} done while it is active.`)
       return
     }
+    // Done tasks sort to the end of their group. Keep the cursor at the index it was on so it
+    // stays on the next task instead of following the finished one to the bottom.
+    const index = this.view.getSelectedIndex()
     void this.taskService
       .markDone(row.task.repository, row.task.id)
       .then(() => {
         this.setStatus(`Marked ${row.task.id} done.`)
-        this.refresh()
+        this.refresh(undefined, { index })
       })
       .catch((error: unknown) => {
         this.setStatus(errorMessage(error))

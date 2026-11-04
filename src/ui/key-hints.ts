@@ -7,6 +7,8 @@ export interface KeyHint {
 
 export const BOARD_KEY_HINTS: readonly KeyHint[] = [
   { key: "↑↓", label: "Navigate" },
+  { key: "gg", label: "Top" },
+  { key: "G", label: "Bottom" },
   { key: "Enter", label: "Open" },
   { key: "v", label: "View" },
   { key: "n", label: "New Task" },

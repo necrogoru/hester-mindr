@@ -508,7 +508,7 @@ export class HesterMindrApp {
   up. The numbers carry the information; color only reinforces it. The details view shows
   `Diff: +1,200 -34 in 5 files (2 new) vs main`.
 - Footer shows the available keys for the current selection, e.g.
-  `↑↓ Navigate  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
+  `↑↓ Navigate  gg Top  G Bottom  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
   Keys are brighter than their labels. When the terminal is too narrow for one line the footer
   wraps between hints (`src/ui/key-hints.ts`), never splitting a key from its label.
 - The header, status line, and footer never shrink; the task list takes the remaining rows and
@@ -517,7 +517,7 @@ export class HesterMindrApp {
   does not scroll. A refresh, resize, or status change that rebuilds the rows keeps the selected row
   visible.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
-  - `up`/`k` previous task, `down`/`j` next task
+  - `up`/`k` previous task, `down`/`j` next task, `gg` first task, `G` last task
   - `return` open: if the task has an execution, call
     `executionService.open(task.id, task.repository)` to focus or recover its workspace; otherwise
     show task details; `v` always shows task details without focusing a workspace
@@ -526,6 +526,11 @@ export class HesterMindrApp {
   - `a` starts/retries Pending tasks or In Progress tasks with no active execution; `h` hold/release,
     `c` cancel through safe cleanup, `d` delete with confirmation, `D` mark done, `r` refresh,
     `?` help overlay, `q`/`escape` quit
+- Selection follows the user, not the row: `TaskListView.refresh(availability?, selection?)` keeps
+  the selected task by `repository` + id by default, so polling, resizes, and dialogs never move the
+  cursor. `selection.task` focuses a task a refresh just added (a task created from the form), and
+  `selection.index` keeps the cursor on the same row (marking a task done, whose row re-sorts to the
+  end of its group).
 - Commands that do not apply to the selected task state must be ignored (e.g. `a` on a running
   task, `e` on a running task).
 - Long start transactions must not block the UI: call `start` without awaiting the render, and
@@ -544,7 +549,8 @@ export class HesterMindrApp {
   confirm, `n`/`escape` cancel. Used for cancellation cleanup and dirty-worktree deletion; deleting
   a dirty worktree requires explicit confirmation.
 - `src/ui/task-list.ts`: `TaskListView` responsible for turning tasks + executions into
-  display rows and tracking the selected index. Keep rendering logic here so `Board` stays small.
+  display rows and tracking the selected index (`move`, `selectIndex`, and the `RefreshSelection`
+  passed to `refresh`). Keep rendering logic here so `Board` stays small.
 
 ### 5.5 OpenTUI API notes (v0.4.x, `@opentui/core`)
 

@@ -43,7 +43,7 @@ async function boardView(repositoryPath: string, seeds: readonly SeedTask[]) {
     if (seed.run) await repository.upsertExecution(execution(repositoryPath, seed.id, seed.run))
   }
   const view = new TaskListView(taskService, projectService, diffStatService, HOME)
-  return { view, git, repository, diffStatService }
+  return { view, git, repository, taskService, diffStatService }
 }
 
 function rowFor(view: TaskListView, id: string) {
@@ -198,6 +198,79 @@ describe("TaskListView", () => {
     const before = view.signature()
     view.setWidth(120)
     expect(view.signature()).not.toBe(before)
+  })
+
+  test("keeps the selection on the task itself when a refresh moves it", async () => {
+    const { view, taskService } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "First", status: "pending" },
+      { id: "TASK-002", title: "Second", status: "pending" },
+    ])
+    view.refresh()
+    expect(view.getSelectedTask()?.id).toBe("TASK-001")
+
+    await taskService.markDone("/repos/shop", "TASK-001")
+    view.refresh()
+
+    expect(view.getRows().map((row) => row.task.id)).toEqual(["TASK-002", "TASK-001"])
+    expect(view.getSelectedTask()?.id).toBe("TASK-001")
+  })
+
+  test("focuses a task the refresh just added instead of keeping the old selection", async () => {
+    const { view, repository } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Existing", status: "pending" },
+    ])
+    view.refresh()
+    await repository.upsertTask({
+      id: "TASK-002",
+      repository: "/repos/shop",
+      title: "Brand new",
+      description: "",
+      status: "pending",
+      createdAt: FIXED_ISO,
+      updatedAt: FIXED_ISO,
+    })
+
+    view.refresh(undefined, { task: { repository: "/repos/shop", id: "TASK-002" } })
+
+    expect(view.getSelectedTask()?.id).toBe("TASK-002")
+    expect(view.getSelectedIndex()).toBe(1)
+  })
+
+  test("keeps a row index on request so the ended task does not drag the cursor down", async () => {
+    const { view, taskService } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "First", status: "pending" },
+      { id: "TASK-002", title: "Second", status: "pending" },
+      { id: "TASK-003", title: "Third", status: "pending" },
+    ])
+    view.refresh()
+    expect(view.move(1)).toBe(true)
+    expect(view.getSelectedTask()?.id).toBe("TASK-002")
+
+    await taskService.markDone("/repos/shop", "TASK-002")
+    view.refresh(undefined, { index: 1 })
+
+    expect(view.getRows().map((row) => row.task.id)).toEqual([
+      "TASK-001",
+      "TASK-003",
+      "TASK-002",
+    ])
+    expect(view.getSelectedTask()?.id).toBe("TASK-003")
+  })
+
+  test("selects by index and clamps it to the rows on the board", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "First", status: "pending" },
+      { id: "TASK-002", title: "Second", status: "pending" },
+    ])
+    view.refresh()
+
+    expect(view.selectIndex(1)).toBe(true)
+    expect(view.getSelectedTask()?.id).toBe("TASK-002")
+    expect(view.selectIndex(1)).toBe(false)
+    expect(view.selectIndex(99)).toBe(false)
+    expect(view.getSelectedTask()?.id).toBe("TASK-002")
+    expect(view.selectIndex(-5)).toBe(true)
+    expect(view.getSelectedTask()?.id).toBe("TASK-001")
   })
 
   test("groups projects and keeps duplicate task IDs and agent state project-scoped", async () => {

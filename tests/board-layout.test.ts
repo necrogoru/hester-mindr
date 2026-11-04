@@ -109,8 +109,11 @@ describe("board layout", () => {
     expect(row("STATUS")).toBe(row("Hester Mindr") + 2)
     expect(row("Ready")).toBeGreaterThan(row("STATUS"))
     expect(row("↑↓ Navigate")).toBe(row("Ready") + 2)
-    expect(lines[row("↑↓ Navigate")]).toContain("D Done")
-    expect(lines[row("↑↓ Navigate") + 1]).toContain("r Refresh  ? Help  q Quit")
+    const footer = [lines[row("↑↓ Navigate")], lines[row("↑↓ Navigate") + 1]].join(" ")
+    expect(footer).toContain("gg Top")
+    expect(footer).toContain("G Bottom")
+    expect(footer).toContain("D Done")
+    expect(footer).toContain("q Quit")
   })
 
   test("scrolls the list to keep the selected row visible", async () => {

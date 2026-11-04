@@ -32,6 +32,17 @@ export interface ProjectTaskGroup {
   rows: TaskRow[]
 }
 
+/**
+ * Where the cursor goes after a refresh rebuilds the rows. Without it the selected task is
+ * kept by key, which is what the polling refresh and the dialogs rely on.
+ */
+export interface RefreshSelection {
+  /** A task to focus, even when this refresh is the one that just added it. */
+  task?: { repository: string; id: string }
+  /** A row index to keep, instead of following the selected task to its new position. */
+  index?: number
+}
+
 // Widths in terminal cells. A zero agent, run, or insertions width hides that column.
 export interface TaskColumns {
   id: number
@@ -201,7 +212,7 @@ export class TaskListView {
     private readonly home: string = homedir(),
   ) {}
 
-  refresh(availability?: ReadonlyMap<string, boolean>): void {
+  refresh(availability?: ReadonlyMap<string, boolean>, selection?: RefreshSelection): void {
     if (availability) this.availability = new Map(availability)
     const previousKey = this.getSelectedRow()?.key
     const tasks = this.taskService.listTasks()
@@ -245,7 +256,13 @@ export class TaskListView {
     })
     this.rows = this.groups.flatMap((group) => group.rows)
     this.naturalColumns = this.measureColumns()
-    this.selectByKey(previousKey)
+    if (selection?.task) {
+      this.selectByKey(taskKey(selection.task.repository, selection.task.id))
+    } else if (selection?.index !== undefined) {
+      this.selectIndex(selection.index)
+    } else {
+      this.selectByKey(previousKey)
+    }
   }
 
   /** Sets the cells available to each row; `undefined` sizes columns to their content. */
@@ -274,8 +291,13 @@ export class TaskListView {
   }
 
   move(delta: number): boolean {
+    return this.selectIndex(this.selectedIndex + delta)
+  }
+
+  /** Moves the selection to `index`, clamped to the rows on the board. */
+  selectIndex(index: number): boolean {
     if (this.rows.length === 0) return false
-    const next = Math.min(this.rows.length - 1, Math.max(0, this.selectedIndex + delta))
+    const next = Math.min(this.rows.length - 1, Math.max(0, Math.floor(index)))
     if (next === this.selectedIndex) return false
     this.selectedIndex = next
     return true

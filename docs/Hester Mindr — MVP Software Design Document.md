@@ -660,7 +660,10 @@ cursor and a full-row background highlight. The header, status line, and footer 
 and only the task list shrinks, so short terminals scroll the list instead of squeezing the chrome.
 Keyboard navigation follows the selection: moving it off-screen scrolls the list by the minimum
 needed to reveal the selected row, and a refresh, resize, or status change keeps the selected row
-visible. The footer wraps between key hints, never between a key and its label.
+visible. A refresh keeps the selected task selected, with two deliberate exceptions: a task created
+from the form becomes the selection, and marking a task done moves it to the end of its group while
+the cursor stays on the row it was on, so it lands on the next task instead of travelling to the
+bottom. The footer wraps between key hints, never between a key and its label.
 
 A task whose worktree still exists shows its diff against the base branch in the `DIFF` column,
 GitHub-style: `+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's
@@ -683,6 +686,8 @@ Initial board bindings:
 ```text
 ↑ / k        previous task
 ↓ / j        next task
+gg           first task
+G            last task
 
 Enter        open task/workspace; recreate a closed workspace from its existing worktree
 v            view full task content
