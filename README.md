@@ -106,7 +106,9 @@ logs are written to `~/hester-mindr/logs/hester-mindr.log`.
 ↓ / j    next task
 gg       first task
 G        last task
+go       first task of the project under the cursor
 /        search tasks (fuzzy, most recently updated first) and jump to one
+f        filters: statuses and projects (checked means visible)
 Enter    open task/workspace, recreating a closed workspace when its worktree remains available
 v        view full task content
 n        new task (choose project)
@@ -125,6 +127,12 @@ The `/` search is a case- and accent-insensitive fuzzy match over task id, title
 name. Every space-separated term must match, and results show the most recently updated tasks
 first (match quality breaks ties). `↑↓` moves through the results, `Enter` closes the search and
 leaves the cursor on the chosen task, and `Esc` cancels without moving.
+
+The `f` dialog filters the board with two checklists in one modal: task status and project.
+A checked row is visible, so unchecking a status or a project hides it immediately. `↑↓` moves,
+`Space`/`Enter` toggles, `a` shows everything again, and `Esc`/`q` closes. The header shows
+`[filtered: N of M tasks]` while a filter is active, the status line reports each change, and
+filters live only for the current session.
 
 Inside the task details view:
 

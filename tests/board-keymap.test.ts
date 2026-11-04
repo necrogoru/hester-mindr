@@ -38,6 +38,13 @@ describe("movementForKey", () => {
     expect(movementForKey("G", false, false)).toEqual({ move: "bottom", gPending: false })
   })
 
+  test("go jumps to the first task of the current project", () => {
+    expect(movementForKey("o", false, true)).toEqual({ move: "project-top", gPending: false })
+    // Without the armed prefix, `o` is not a movement key.
+    expect(movementForKey("o", false, false)).toEqual({ gPending: false })
+    expect(movementForKey("o", true, true)).toEqual({ gPending: false })
+  })
+
   test("any other key disarms a pending g", () => {
     expect(movementForKey("j", false, true)).toEqual({ move: "down", gPending: false })
     expect(movementForKey("x", false, true)).toEqual({ gPending: false })

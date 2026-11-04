@@ -666,6 +666,12 @@ from the form becomes the selection, and marking a task done moves it to the end
 the cursor stays on the row it was on, so it lands on the next task instead of travelling to the
 bottom. The footer wraps between key hints, never between a key and its label.
 
+The board can be filtered by task status and by project. One modal lists both groups as checklists
+where a checked row means visible; changes apply immediately, `a` restores every row, and filters
+last only for the session. Hidden projects disappear with their tasks, hidden statuses leave their
+projects listed (empty groups say `No tasks match the filters`), and the header keeps a
+`[filtered: N of M tasks]` count while a filter is active.
+
 A task whose worktree still exists shows its diff against the base branch in the `DIFF` column,
 GitHub-style: `+120 -34 ■■■■■` (insertions green, deletions red, five blocks split by each side's
 share, counts right-aligned so the blocks line up).
@@ -689,7 +695,9 @@ Initial board bindings:
 ↓ / j        next task
 gg           first task
 G            last task
+go           first task of the project under the cursor
 /            search tasks and jump to one (fuzzy; most recently updated first)
+f            filters: statuses and projects, checked rows stay visible
 
 Enter        open task/workspace; recreate a closed workspace from its existing worktree
 v            view full task content

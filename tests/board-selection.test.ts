@@ -57,6 +57,57 @@ async function seededServices(taskCount: number) {
   }
 }
 
+async function twoProjectServices() {
+  const repository = new InMemoryTaskRepository()
+  const git = new FakeGitClient()
+  const config = { repository: "/repos/api", baseBranch: "main" }
+  const logger = new NullLogger()
+  for (const [path, name] of [["/repos/api", "api"], ["/repos/shop", "shop"]] as const) {
+    await repository.upsertProject({
+      repository: path,
+      name,
+      baseBranch: "main",
+      createdAt: FIXED_ISO,
+    })
+  }
+  for (const [path, id, title, status] of [
+    ["/repos/api", "TASK-001", "Api pending", "pending"],
+    ["/repos/api", "TASK-002", "Api done", "done"],
+    ["/repos/shop", "TASK-003", "Shop pending", "pending"],
+    ["/repos/shop", "TASK-004", "Shop done", "done"],
+  ] as const) {
+    await repository.upsertTask({
+      id,
+      repository: path,
+      title,
+      description: "",
+      status,
+      createdAt: FIXED_ISO,
+      updatedAt: FIXED_ISO,
+    })
+  }
+  const taskService = new TaskService(repository)
+  const projectService = new ProjectService(repository, git, config)
+  const executionService = new ExecutionService({
+    repository,
+    git,
+    herdr: new FakeHerdrClient(),
+    agents: new FakeAgentAdapter(),
+    config,
+    logger,
+  })
+  return {
+    repository,
+    taskService,
+    projectService,
+    executionService,
+    taskWorkflowService: new TaskWorkflowService(projectService, taskService, executionService),
+    diffStatService: new DiffStatService({ repository, git, config, logger }),
+    clipboard: { copy: async () => false },
+    logger,
+  }
+}
+
 function selectedTaskId(frame: string): string | undefined {
   const line = frame.split("\n").find((candidate) => />\s*[○●Ⅱ×✓]/.test(candidate))
   return /TASK-\d{3}/.exec(line ?? "")?.[0]
@@ -104,6 +155,103 @@ describe("board selection", () => {
     await setup.mockInput.pressKey("G")
     await setup.flush()
     expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-012")
+  })
+
+  test("go jumps to the first task of the project under the cursor", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const board = new Board({ renderer, ...(await twoProjectServices()), onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+
+    await setup.mockInput.pressKeys([
+      KeyCodes.ARROW_DOWN,
+      KeyCodes.ARROW_DOWN,
+      KeyCodes.ARROW_DOWN,
+    ])
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-004")
+
+    await setup.mockInput.pressKeys(["g", "o"])
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-003")
+
+    // A bare `o` is not a shortcut and must leave the cursor alone.
+    await setup.mockInput.pressKey("o")
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-003")
+
+    await setup.mockInput.pressKey(KeyCodes.ARROW_UP)
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-002")
+    await setup.mockInput.pressKeys(["g", "o"])
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+  })
+
+  test("filters hide statuses and projects without a transparent dialog", async () => {
+    const setup = await createTestRenderer({ width: 100, height: 30 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const board = new Board({ renderer, ...(await twoProjectServices()), onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+
+    await setup.mockInput.pressKey("f")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Filters"))
+    await setup.flush()
+
+    let frame = setup.captureCharFrame()
+    expect(frame).toContain("[x] Pending")
+    expect(frame).toContain("[x] Done")
+    expect(frame).toContain("api")
+    expect(frame).toContain("shop")
+
+    const dialog = board.findDescendantById("task-filter") as unknown as {
+      backgroundColor: { toInts(): number[] }
+      visible: boolean
+      handleKey(key: { name: string }): boolean
+    }
+    expect(dialog.visible).toBe(true)
+    expect(dialog.backgroundColor.toInts()).toEqual([40, 42, 54, 255])
+
+    // Status order is Pending, In Progress, On Hold, Cancelled, Done.
+    await setup.mockInput.pressKeys(Array.from({ length: 4 }, () => KeyCodes.ARROW_DOWN))
+    await setup.mockInput.pressKey(" ")
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("[ ] Done")
+
+    await setup.mockInput.pressKey("q")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Filters: showing 2 of 4 tasks."))
+    await setup.flush()
+
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("TASK-001")
+    expect(frame).toContain("TASK-003")
+    expect(frame).not.toContain("TASK-002")
+    expect(frame).not.toContain("TASK-004")
+    expect(frame).toContain("[filtered: 2 of 4 tasks]")
+
+    // The project filter starts at the first project, and hides just that project.
+    await setup.mockInput.pressKey("f")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Filters"))
+    await setup.mockInput.pressKeys(Array.from({ length: 5 }, () => KeyCodes.ARROW_DOWN))
+    await setup.mockInput.pressKey(" ")
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("[ ] api")
+    // Escape closes the dialog and keeps the applied filters.
+    expect(dialog.handleKey({ name: "escape" })).toBe(true)
+    await setup.waitFor(() => setup.captureCharFrame().includes("Filters: showing 1 of 4 tasks."))
+    await setup.flush()
+
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("TASK-003")
+    expect(frame).not.toContain("TASK-001")
+    expect(frame).not.toContain("api  /repos/api")
   })
 
   test("marking done sends the task to the end and keeps the cursor on the next task", async () => {

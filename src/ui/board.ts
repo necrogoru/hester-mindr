@@ -1,11 +1,14 @@
 import {
   BoxRenderable,
   CliRenderEvents,
+  RGBA,
   ScrollBoxRenderable,
+  StyledText,
   TextRenderable,
   TextAttributes,
   type CliRenderer,
   type KeyEvent,
+  type TextChunk,
 } from "@opentui/core"
 import type { TaskService } from "../app/task-service.ts"
 import type { ProjectService } from "../app/project-service.ts"
@@ -18,6 +21,8 @@ import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
 import { TaskSearchDialog, type SearchCandidate } from "./task-search.ts"
+import { TaskFilterDialog } from "./task-filter-dialog.ts"
+import { isEmptyFilter, isTaskVisible, type TaskFilter } from "./task-filter.ts"
 import { movementForKey, taskActionForKey, type BoardMove } from "./board-keymap.ts"
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
@@ -38,7 +43,7 @@ export interface BoardOptions {
   onQuit: () => void
 }
 
-type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | "search" | null
+type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | "search" | "filters" | null
 
 const HELP_TEXT = [
   "Keyboard",
@@ -47,7 +52,9 @@ const HELP_TEXT = [
   "↓ / j    next task",
   "gg       first task",
   "G        last task",
+  "go       first task in the current project",
   "/        search tasks and jump to one",
+  "f        filters (status and project)",
   "Enter    open task or workspace",
   "v        view full task content",
   "n        new task",
@@ -83,6 +90,7 @@ export class Board extends BoxRenderable {
   private readonly onQuit: () => void
   private readonly repositoryContext: string | undefined
   private readonly view: TaskListView
+  private readonly header: TextRenderable
   private readonly columnHeader: TextRenderable
   private readonly sections: ScrollBoxRenderable
   private readonly status: TextRenderable
@@ -90,6 +98,7 @@ export class Board extends BoxRenderable {
   private readonly form: TaskFormDialog
   private readonly projectPicker: ProjectPickerDialog
   private readonly search: TaskSearchDialog
+  private readonly filters: TaskFilterDialog
   private readonly details: TaskDetailsDialog
   private readonly confirm: ConfirmationDialog
   private readonly help: BoxRenderable
@@ -130,14 +139,12 @@ export class Board extends BoxRenderable {
     )
     this.view.setWidth(this.rowWidth())
 
-    this.add(
-      new TextRenderable(this.renderer, {
-        id: "board-header",
-        content: "Hester Mindr",
-        attributes: TextAttributes.BOLD,
-        flexShrink: 0,
-      }),
-    )
+    this.header = new TextRenderable(this.renderer, {
+      id: "board-header",
+      content: "Hester Mindr",
+      flexShrink: 0,
+    })
+    this.add(this.header)
 
     // A zero basis makes the list take only the rows left over, so the fixed lines keep their size.
     const list = new BoxRenderable(this.renderer, {
@@ -189,6 +196,7 @@ export class Board extends BoxRenderable {
     this.form = new TaskFormDialog(this.renderer)
     this.projectPicker = new ProjectPickerDialog(this.renderer)
     this.search = new TaskSearchDialog(this.renderer)
+    this.filters = new TaskFilterDialog(this.renderer)
     this.details = new TaskDetailsDialog(this.renderer, this.clipboard)
     this.confirm = new ConfirmationDialog(this.renderer)
     this.help = new BoxRenderable(this.renderer, {
@@ -211,6 +219,7 @@ export class Board extends BoxRenderable {
     this.add(this.form)
     this.add(this.projectPicker)
     this.add(this.search)
+    this.add(this.filters)
     this.add(this.details)
     this.add(this.confirm)
 
@@ -259,7 +268,26 @@ export class Board extends BoxRenderable {
     this.footer.content = styledKeyHints(BOARD_KEY_HINTS, this.renderer.width - BOARD_CHROME_WIDTH)
   }
 
+  /** Keeps the visible/total task count in the header while a filter is active. */
+  private renderHeader(): void {
+    const total = this.taskService.listTasks().length
+    const visible = this.view.getRows().length
+    const chunks: TextChunk[] = [
+      { __isChunk: true, text: "Hester Mindr", attributes: TextAttributes.BOLD },
+    ]
+    if (!isEmptyFilter(this.view.getFilter())) {
+      chunks.push({
+        __isChunk: true,
+        text: `  [filtered: ${visible} of ${total} ${total === 1 ? "task" : "tasks"}]`,
+        attributes: TextAttributes.NONE,
+        fg: RGBA.fromHex("#8b949e"),
+      })
+    }
+    this.header.content = new StyledText(chunks)
+  }
+
   private renderRows(): void {
+    this.renderHeader()
     this.columnHeader.content = this.view.styledColumnHeader()
     for (const child of [...this.sections.getChildren()]) {
       this.sections.remove(child)
@@ -318,6 +346,13 @@ export class Board extends BoxRenderable {
     if (this.modal !== null) this.gPending = false
     if (this.modal === "search") {
       if (this.search.handleKey(key)) {
+        key.stopPropagation()
+        key.preventDefault()
+      }
+      return
+    }
+    if (this.modal === "filters") {
+      if (this.filters.handleKey(key)) {
         key.stopPropagation()
         key.preventDefault()
       }
@@ -398,6 +433,9 @@ export class Board extends BoxRenderable {
         case "/":
           this.openSearch()
           break
+        case "f":
+          this.openFilters()
+          break
         case "n":
           this.beginNewTask("dashboard")
           break
@@ -445,6 +483,9 @@ export class Board extends BoxRenderable {
         break
       case "bottom":
         if (this.view.selectIndex(this.view.getRows().length - 1)) this.renderRows()
+        break
+      case "project-top":
+        if (this.view.selectProjectStart()) this.renderRows()
         break
     }
   }
@@ -504,11 +545,14 @@ export class Board extends BoxRenderable {
         let selection: RefreshSelection | undefined
         try {
           const outcome = await this.taskWorkflowService.createAndStart(project.repository, result)
-          if (outcome.error) {
-            this.setStatus(`Created ${outcome.task.id}; start failed: ${outcome.error}`)
-          } else {
-            this.setStatus(`Started ${outcome.task.id}.`)
-          }
+          const message = outcome.error
+            ? `Created ${outcome.task.id}; start failed: ${outcome.error}`
+            : `Started ${outcome.task.id}.`
+          this.setStatus(
+            isTaskVisible(this.view.getFilter(), outcome.task)
+              ? message
+              : `${message} Hidden by the active filters.`,
+          )
           // Focus the task that was just created instead of leaving the cursor on the old task.
           selection = { task: { repository: outcome.task.repository, id: outcome.task.id } }
         } catch (error) {
@@ -731,6 +775,30 @@ export class Board extends BoxRenderable {
       this.setStatus(`Jumped to ${result.id}.`)
       this.refresh(undefined, { task: { repository: result.repository, id: result.id } })
     })
+  }
+
+  private openFilters(): void {
+    this.modal = "filters"
+    void this.filters
+      .open(this.view.getFilter(), { projects: this.view.getFilterProjects() }, (filter) => {
+        this.applyFilter(filter)
+      })
+      .then((filter) => {
+        this.modal = null
+        this.applyFilter(filter)
+      })
+  }
+
+  private applyFilter(filter: TaskFilter): void {
+    this.view.setFilter(filter)
+    this.refresh()
+    const total = this.taskService.listTasks().length
+    const visible = this.view.getRows().length
+    this.setStatus(
+      isEmptyFilter(filter)
+        ? `Showing all ${total} ${total === 1 ? "task" : "tasks"}.`
+        : `Filters: showing ${visible} of ${total} tasks.`,
+    )
   }
 
   private viewSelected(): void {

@@ -508,7 +508,7 @@ export class HesterMindrApp {
   up. The numbers carry the information; color only reinforces it. The details view shows
   `Diff: +1,200 -34 in 5 files (2 new) vs main`.
 - Footer shows the available keys for the current selection, e.g.
-  `↑↓ Navigate  gg Top  G Bottom  / Search  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
+  `↑↓ Navigate  gg Top  G Bottom  go Project Top  / Search  f Filters  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
   Keys are brighter than their labels. When the terminal is too narrow for one line the footer
   wraps between hints (`src/ui/key-hints.ts`), never splitting a key from its label.
 - The header, status line, and footer never shrink; the task list takes the remaining rows and
@@ -517,9 +517,13 @@ export class HesterMindrApp {
   does not scroll. A refresh, resize, or status change that rebuilds the rows keeps the selected row
   visible.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
-  - `up`/`k` previous task, `down`/`j` next task, `gg` first task, `G` last task
+  - `up`/`k` previous task, `down`/`j` next task, `gg` first task, `G` last task, `go` first task
+    of the project that owns the cursor
   - `/` opens the task search dialog; `return` on a result closes it and moves the board cursor to
     that task without opening it
+  - `f` opens the filter modal: a status checklist and a project checklist where a checked row is
+    visible. Changes apply immediately, `a` shows everything, `escape`/`q` closes. Filters live in
+    `TaskFilter` for the session only and never touch persisted state.
   - `return` open: if the task has an execution, call
     `executionService.open(task.id, task.repository)` to focus or recover its workspace; otherwise
     show task details; `v` always shows task details without focusing a workspace

@@ -3,7 +3,9 @@ import { ProjectService } from "../src/app/project-service.ts"
 import { TaskService } from "../src/app/task-service.ts"
 import { DiffStatService } from "../src/app/diff-stat-service.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
-import { TaskListView, displayPath, fitText, taskStatusColor } from "../src/ui/task-list.ts"
+import { TaskListView, displayPath, fitText } from "../src/ui/task-list.ts"
+import { filterWithHiddenRepository, filterWithHiddenStatus, NO_TASK_FILTER } from "../src/ui/task-filter.ts"
+import { taskStatusColor } from "../src/ui/task-status.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import type { TaskStatus } from "../src/domain/task.ts"
 import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
@@ -50,6 +52,38 @@ function rowFor(view: TaskListView, id: string) {
   const row = view.getRows().find((candidate) => candidate.task.id === id)
   if (!row) throw new Error(`missing row ${id}`)
   return row
+}
+
+async function twoProjectView() {
+  const repository = new InMemoryTaskRepository()
+  const taskService = new TaskService(repository)
+  const projectService = new ProjectService(repository, new FakeGitClient(), { baseBranch: "main" })
+  for (const [path, name] of [["/repos/api", "api"], ["/repos/shop", "shop"]] as const) {
+    await repository.upsertProject({
+      repository: path,
+      name,
+      baseBranch: "main",
+      createdAt: FIXED_ISO,
+    })
+  }
+  for (const [path, id, title, status] of [
+    ["/repos/api", "TASK-001", "Api pending", "pending"],
+    ["/repos/api", "TASK-002", "Api done", "done"],
+    ["/repos/shop", "TASK-003", "Shop pending", "pending"],
+    ["/repos/shop", "TASK-004", "Shop done", "done"],
+  ] as const) {
+    await repository.upsertTask({
+      id,
+      repository: path,
+      title,
+      description: "",
+      status,
+      createdAt: FIXED_ISO,
+      updatedAt: FIXED_ISO,
+    })
+  }
+  const view = new TaskListView(taskService, projectService, undefined, HOME)
+  return { view, repository }
 }
 
 function execution(repository: string, taskId: string, status: TaskExecution["status"]): TaskExecution {
@@ -420,6 +454,62 @@ describe("TaskListView", () => {
     await diffStatService.refreshAll()
     view.refresh()
     expect(view.signature()).not.toBe(before)
+  })
+
+  test("hides tasks by status while keeping their project group", async () => {
+    const { view } = await twoProjectView()
+    view.refresh()
+    expect(view.getRows().map((row) => row.task.id)).toEqual([
+      "TASK-001",
+      "TASK-002",
+      "TASK-003",
+      "TASK-004",
+    ])
+
+    view.setFilter(filterWithHiddenStatus(NO_TASK_FILTER, "done"))
+    view.refresh()
+
+    expect(view.getProjectGroups().map((group) => group.repository)).toEqual(["/repos/api", "/repos/shop"])
+    expect(view.getRows().map((row) => row.task.id)).toEqual(["TASK-001", "TASK-003"])
+    expect(view.signature()).toContain("done")
+  })
+
+  test("hides whole projects and their tasks", async () => {
+    const { view } = await twoProjectView()
+    view.refresh()
+
+    view.setFilter(filterWithHiddenRepository(NO_TASK_FILTER, "/repos/api"))
+    view.refresh()
+
+    expect(view.getProjectGroups().map((group) => group.repository)).toEqual(["/repos/shop"])
+    expect(view.getRows().map((row) => row.task.id)).toEqual(["TASK-003", "TASK-004"])
+    // The hidden project is still offered by the filter modal so it can be shown again.
+    expect(view.getFilterProjects().map((project) => project.repository)).toEqual([
+      "/repos/api",
+      "/repos/shop",
+    ])
+  })
+
+  test("explains an empty group when a status filter is active", async () => {
+    const { view } = await twoProjectView()
+    view.refresh()
+    expect(view.emptyProjectLine()).toBe("    No tasks")
+
+    view.setFilter(filterWithHiddenStatus(NO_TASK_FILTER, "pending"))
+    view.refresh()
+    expect(view.emptyProjectLine()).toBe("    No tasks match the filters")
+  })
+
+  test("moves the cursor to the first task of the project it is navigating", async () => {
+    const { view } = await twoProjectView()
+    view.refresh()
+    expect(view.selectIndex(3)).toBe(true)
+    expect(view.getSelectedTask()?.id).toBe("TASK-004")
+
+    expect(view.selectProjectStart()).toBe(true)
+    expect(view.getSelectedTask()?.id).toBe("TASK-003")
+
+    expect(view.selectProjectStart()).toBe(false)
   })
 })
 

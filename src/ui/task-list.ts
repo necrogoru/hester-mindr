@@ -2,7 +2,7 @@ import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
 import { homedir } from "node:os"
 import { basename } from "node:path"
 import type { Project } from "../domain/project.ts"
-import type { Task, TaskStatus } from "../domain/task.ts"
+import { TASK_STATUSES, type Task } from "../domain/task.ts"
 import type { TaskExecution } from "../domain/execution.ts"
 import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import type { ProjectService } from "../app/project-service.ts"
@@ -15,6 +15,18 @@ import {
   formatDiffSummary,
   formatInsertions,
 } from "./diff-stat-format.ts"
+import {
+  isRepositoryVisible,
+  isTaskVisible,
+  NO_TASK_FILTER,
+  type FilterProject,
+  type TaskFilter,
+} from "./task-filter.ts"
+import {
+  taskStatusColor,
+  taskStatusLabel,
+  taskStatusMarker,
+} from "./task-status.ts"
 
 export interface TaskRow {
   key: string
@@ -69,60 +81,7 @@ const DIFF_DELETED_COLOR = "#f85149"
 const DIFF_NEUTRAL_COLOR = "#484f58"
 const DIFF_BLOCK = "■"
 
-const STATUS_ORDER: readonly TaskStatus[] = [
-  "pending",
-  "in_progress",
-  "on_hold",
-  "cancelled",
-  "done",
-]
-
 const segmenter = new Intl.Segmenter()
-
-function statusLabel(status: TaskStatus): string {
-  switch (status) {
-    case "pending":
-      return "Pending"
-    case "in_progress":
-      return "In Progress"
-    case "on_hold":
-      return "On Hold"
-    case "cancelled":
-      return "Cancelled"
-    case "done":
-      return "Done"
-  }
-}
-
-function markerFor(status: TaskStatus): string {
-  switch (status) {
-    case "pending":
-      return "○"
-    case "in_progress":
-      return "●"
-    case "on_hold":
-      return "Ⅱ"
-    case "cancelled":
-      return "×"
-    case "done":
-      return "✓"
-  }
-}
-
-export function taskStatusColor(status: TaskStatus): string {
-  switch (status) {
-    case "pending":
-      return "#cbd5e1"
-    case "in_progress":
-      return "#60a5fa"
-    case "on_hold":
-      return "#facc15"
-    case "cancelled":
-      return "#888888"
-    case "done":
-      return "#4ade80"
-  }
-}
 
 function textWidth(value: string): number {
   return Bun.stringWidth(value)
@@ -171,7 +130,7 @@ function chunk(
 }
 
 function formatRow(task: Task, execution: TaskExecution | undefined): string {
-  const base = `${markerFor(task.status)} ${task.id}  ${singleLine(task.title)}  ${statusLabel(task.status)}`
+  const base = `${taskStatusMarker(task.status)} ${task.id}  ${singleLine(task.title)}  ${taskStatusLabel(task.status)}`
   return execution === undefined ? base : `${base}  ${execution.agent.kind}  ${execution.status}`
 }
 
@@ -195,6 +154,8 @@ export class TaskListView {
   private selectedIndex = 0
   private availability = new Map<string, boolean>()
   private width: number | undefined
+  private filter: TaskFilter = NO_TASK_FILTER
+  private filterProjects: readonly FilterProject[] = []
   private naturalColumns: TaskColumns = {
     id: HEADERS.id.length,
     title: HEADERS.title.length,
@@ -227,33 +188,39 @@ export class TaskListView {
       const rightName = projectName(right, projectByRepository.get(right))
       return leftName.localeCompare(rightName) || left.localeCompare(right)
     })
+    this.filterProjects = orderedRepositories.map((repository) => ({
+      repository,
+      name: projectName(repository, projectByRepository.get(repository)),
+    }))
 
-    this.groups = orderedRepositories.map((repository) => {
-      const rows = tasks
-        .filter((task) => task.repository === repository)
-        .sort((left, right) => {
-          const statusDifference = STATUS_ORDER.indexOf(left.status) - STATUS_ORDER.indexOf(right.status)
-          return statusDifference || left.id.localeCompare(right.id) || left.title.localeCompare(right.title)
-        })
-        .map((task) => {
-          const execution = this.taskService.getLatestExecution(repository, task.id)
-          return {
-            key: taskKey(repository, task.id),
-            task,
-            execution,
-            diff: execution === undefined ? undefined : this.diffStats?.getDiffStat(execution.id),
-            marker: markerFor(task.status),
-            display: formatRow(task, execution),
-          }
-        })
+    this.groups = orderedRepositories
+      .filter((repository) => isRepositoryVisible(this.filter, repository))
+      .map((repository) => {
+        const rows = tasks
+          .filter((task) => task.repository === repository && isTaskVisible(this.filter, task))
+          .sort((left, right) => {
+            const statusDifference = TASK_STATUSES.indexOf(left.status) - TASK_STATUSES.indexOf(right.status)
+            return statusDifference || left.id.localeCompare(right.id) || left.title.localeCompare(right.title)
+          })
+          .map((task) => {
+            const execution = this.taskService.getLatestExecution(repository, task.id)
+            return {
+              key: taskKey(repository, task.id),
+              task,
+              execution,
+              diff: execution === undefined ? undefined : this.diffStats?.getDiffStat(execution.id),
+              marker: taskStatusMarker(task.status),
+              display: formatRow(task, execution),
+            }
+          })
 
-      return {
-        repository,
-        name: projectName(repository, projectByRepository.get(repository)),
-        available: this.availability.get(repository),
-        rows,
-      }
-    })
+        return {
+          repository,
+          name: projectName(repository, projectByRepository.get(repository)),
+          available: this.availability.get(repository),
+          rows,
+        }
+      })
     this.rows = this.groups.flatMap((group) => group.rows)
     this.naturalColumns = this.measureColumns()
     if (selection?.task) {
@@ -263,6 +230,20 @@ export class TaskListView {
     } else {
       this.selectByKey(previousKey)
     }
+  }
+
+  /** Replaces the filter used by the next refresh. */
+  setFilter(filter: TaskFilter): void {
+    this.filter = filter
+  }
+
+  getFilter(): TaskFilter {
+    return this.filter
+  }
+
+  /** Every project the board can show, ignoring the current filter. */
+  getFilterProjects(): readonly FilterProject[] {
+    return this.filterProjects
   }
 
   /** Sets the cells available to each row; `undefined` sizes columns to their content. */
@@ -301,6 +282,16 @@ export class TaskListView {
     if (next === this.selectedIndex) return false
     this.selectedIndex = next
     return true
+  }
+
+  /** Moves the selection to the first row of the project group that owns the cursor. */
+  selectProjectStart(): boolean {
+    const selected = this.getSelectedRow()
+    if (!selected) return false
+    const group = this.groups.find((candidate) => candidate.rows.includes(selected))
+    const first = group?.rows[0]
+    if (!first) return false
+    return this.selectIndex(this.rows.indexOf(first))
   }
 
   isSelected(row: TaskRow): boolean {
@@ -348,7 +339,8 @@ export class TaskListView {
   }
 
   emptyProjectLine(): string {
-    return `${" ".repeat(ROW_PREFIX_WIDTH)}No tasks`
+    const reason = this.filter.hiddenStatuses.size > 0 ? "No tasks match the filters" : "No tasks"
+    return `${" ".repeat(ROW_PREFIX_WIDTH)}${reason}`
   }
 
   renderableId(row: TaskRow): string {
@@ -361,7 +353,8 @@ export class TaskListView {
         .map((row) => `${row.key}:${row.display}:${row.diff ? formatDiffSummary(row.diff) : ""}`)
         .join("\n")}`,
     )
-    return `${this.selectedIndex}:${String(this.width)}\n${groups.join("\n")}`
+    const filter = `${[...this.filter.hiddenStatuses].sort().join(",")}|${[...this.filter.hiddenRepositories].sort().join(",")}`
+    return `${this.selectedIndex}:${String(this.width)}:${filter}\n${groups.join("\n")}`
   }
 
   private measureColumns(): TaskColumns {
@@ -372,7 +365,7 @@ export class TaskListView {
     return {
       id: widest(this.rows.map((row) => row.task.id), HEADERS.id),
       title: widest(this.rows.map((row) => singleLine(row.task.title)), HEADERS.title),
-      status: widest(this.rows.map((row) => statusLabel(row.task.status)), HEADERS.status),
+      status: widest(this.rows.map((row) => taskStatusLabel(row.task.status)), HEADERS.status),
       agent: executions.length === 0 ? 0 : widest(executions.map((e) => e.agent.kind), HEADERS.agent),
       run: executions.length === 0 ? 0 : widest(executions.map((e) => e.status), HEADERS.run),
       insertions: diffs.length === 0 ? 0 : widest(diffs.map(formatInsertions), ""),
@@ -396,7 +389,7 @@ export class TaskListView {
       chunk(row.marker, { fg: taskStatusColor(row.task.status) }),
       chunk(` ${fitText(row.task.id, columns.id)}`, { fg: MUTED_COLOR }),
       chunk(`${COLUMN_GAP}${fitText(singleLine(row.task.title), columns.title)}`, { bold: selected }),
-      chunk(`${COLUMN_GAP}${fitText(statusLabel(row.task.status), columns.status)}`, {
+      chunk(`${COLUMN_GAP}${fitText(taskStatusLabel(row.task.status), columns.status)}`, {
         fg: taskStatusColor(row.task.status),
       }),
     ]
