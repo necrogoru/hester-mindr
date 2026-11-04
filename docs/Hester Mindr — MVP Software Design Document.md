@@ -114,6 +114,7 @@ hester-mindr/
 │   │   ├── task-list.ts
 │   │   ├── task-form.ts
 │   │   ├── task-details.ts
+│   │   ├── task-search.ts
 │   │   └── confirmation-dialog.ts
 │   │
 │   └── config/
@@ -688,6 +689,7 @@ Initial board bindings:
 ↓ / j        next task
 gg           first task
 G            last task
+/            search tasks and jump to one (fuzzy; most recently updated first)
 
 Enter        open task/workspace; recreate a closed workspace from its existing worktree
 v            view full task content
@@ -710,6 +712,13 @@ q / Esc      close
 The task details view also supports `c` (all details), `t` (title), `d` (description), `p` (agent
 prompt), `r` (repository), `b` (branch), `w` (worktree), and `s` (workspace) to copy content to
 the clipboard.
+
+`/` opens the task search dialog (`src/ui/task-search.ts`, opaque background). It is a case- and
+accent-insensitive fuzzy match over task id, title, and project name; every space-separated term
+must match, and the query input filters as you type. Results show the most recently updated tasks
+first, with match quality breaking ties; an empty query also lists the most recently updated tasks.
+`↑↓` moves through the results, `Enter` closes the dialog and leaves the board cursor on that task,
+and `Esc` cancels without moving.
 
 Commands unavailable for the current task state should not execute. Herdr also exposes separate
 bindable plugin actions for Dashboard and New Task; example keybindings are documented in the

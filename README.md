@@ -106,6 +106,7 @@ logs are written to `~/hester-mindr/logs/hester-mindr.log`.
 ↓ / j    next task
 gg       first task
 G        last task
+/        search tasks (fuzzy, most recently updated first) and jump to one
 Enter    open task/workspace, recreating a closed workspace when its worktree remains available
 v        view full task content
 n        new task (choose project)
@@ -119,6 +120,11 @@ r        refresh
 ?        help
 q / Esc  quit
 ```
+
+The `/` search is a case- and accent-insensitive fuzzy match over task id, title, and project
+name. Every space-separated term must match, and results show the most recently updated tasks
+first (match quality breaks ties). `↑↓` moves through the results, `Enter` closes the search and
+leaves the cursor on the chosen task, and `Esc` cancels without moving.
 
 Inside the task details view:
 

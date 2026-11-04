@@ -508,7 +508,7 @@ export class HesterMindrApp {
   up. The numbers carry the information; color only reinforces it. The details view shows
   `Diff: +1,200 -34 in 5 files (2 new) vs main`.
 - Footer shows the available keys for the current selection, e.g.
-  `↑↓ Navigate  gg Top  G Bottom  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
+  `↑↓ Navigate  gg Top  G Bottom  / Search  Enter Open  v View  n New Task  a Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit`.
   Keys are brighter than their labels. When the terminal is too narrow for one line the footer
   wraps between hints (`src/ui/key-hints.ts`), never splitting a key from its label.
 - The header, status line, and footer never shrink; the task list takes the remaining rows and
@@ -518,6 +518,8 @@ export class HesterMindrApp {
   visible.
 - Keyboard (global `renderer.keyInput.on("keypress", ...)`):
   - `up`/`k` previous task, `down`/`j` next task, `gg` first task, `G` last task
+  - `/` opens the task search dialog; `return` on a result closes it and moves the board cursor to
+    that task without opening it
   - `return` open: if the task has an execution, call
     `executionService.open(task.id, task.repository)` to focus or recover its workspace; otherwise
     show task details; `v` always shows task details without focusing a workspace
@@ -548,6 +550,12 @@ export class HesterMindrApp {
 - `src/ui/confirmation-dialog.ts`: `ConfirmationDialog` with a yes/no prompt. `y`/`return`
   confirm, `n`/`escape` cancel. Used for cancellation cleanup and dirty-worktree deletion; deleting
   a dirty worktree requires explicit confirmation.
+- `src/ui/task-search.ts`: `TaskSearchDialog` with an opaque background, a focused query
+  `InputRenderable`, a result list, and a match counter. `filterCandidates(query, candidates)` is a
+  pure, case- and accent-insensitive fuzzy match over id, title, project name, and repository: every
+  space-separated term must match, results show the most recently updated task first with match
+  score as the tie-breaker, and an empty query lists the most recently updated tasks first. `↑`/`↓`
+  move, `return` resolves the highlighted `{repository, id}`, `escape` resolves `undefined`.
 - `src/ui/task-list.ts`: `TaskListView` responsible for turning tasks + executions into
   display rows and tracking the selected index (`move`, `selectIndex`, and the `RefreshSelection`
   passed to `refresh`). Keep rendering logic here so `Board` stays small.

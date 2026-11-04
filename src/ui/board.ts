@@ -17,6 +17,7 @@ import { TaskListView, type ProjectTaskGroup, type RefreshSelection, type TaskRo
 import { TaskFormDialog } from "./task-form.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
+import { TaskSearchDialog, type SearchCandidate } from "./task-search.ts"
 import { movementForKey, taskActionForKey, type BoardMove } from "./board-keymap.ts"
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
@@ -37,7 +38,7 @@ export interface BoardOptions {
   onQuit: () => void
 }
 
-type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | null
+type Modal = "project-picker" | "form" | "details" | "confirm" | "help" | "search" | null
 
 const HELP_TEXT = [
   "Keyboard",
@@ -46,6 +47,7 @@ const HELP_TEXT = [
   "↓ / j    next task",
   "gg       first task",
   "G        last task",
+  "/        search tasks and jump to one",
   "Enter    open task or workspace",
   "v        view full task content",
   "n        new task",
@@ -87,6 +89,7 @@ export class Board extends BoxRenderable {
   private readonly footer: TextRenderable
   private readonly form: TaskFormDialog
   private readonly projectPicker: ProjectPickerDialog
+  private readonly search: TaskSearchDialog
   private readonly details: TaskDetailsDialog
   private readonly confirm: ConfirmationDialog
   private readonly help: BoxRenderable
@@ -185,6 +188,7 @@ export class Board extends BoxRenderable {
 
     this.form = new TaskFormDialog(this.renderer)
     this.projectPicker = new ProjectPickerDialog(this.renderer)
+    this.search = new TaskSearchDialog(this.renderer)
     this.details = new TaskDetailsDialog(this.renderer, this.clipboard)
     this.confirm = new ConfirmationDialog(this.renderer)
     this.help = new BoxRenderable(this.renderer, {
@@ -206,6 +210,7 @@ export class Board extends BoxRenderable {
     this.add(this.help)
     this.add(this.form)
     this.add(this.projectPicker)
+    this.add(this.search)
     this.add(this.details)
     this.add(this.confirm)
 
@@ -311,6 +316,13 @@ export class Board extends BoxRenderable {
   private handleKey(key: KeyEvent): void {
     // A key pressed in a dialog never completes a board shortcut, so `g` does not stay armed.
     if (this.modal !== null) this.gPending = false
+    if (this.modal === "search") {
+      if (this.search.handleKey(key)) {
+        key.stopPropagation()
+        key.preventDefault()
+      }
+      return
+    }
     if (this.modal === "project-picker") {
       if (this.projectPicker.handleKey(key)) {
         key.stopPropagation()
@@ -382,6 +394,9 @@ export class Board extends BoxRenderable {
           break
         case "v":
           this.viewSelected()
+          break
+        case "/":
+          this.openSearch()
           break
         case "n":
           this.beginNewTask("dashboard")
@@ -694,6 +709,28 @@ export class Board extends BoxRenderable {
     }
     this.modal = "details"
     this.details.open(row.task, execution)
+  }
+
+  private openSearch(): void {
+    const candidates: SearchCandidate[] = this.view.getProjectGroups().flatMap((group) =>
+      group.rows.map((row) => ({
+        repository: group.repository,
+        id: row.task.id,
+        title: row.task.title,
+        projectName: group.name,
+        updatedAt: row.task.updatedAt,
+      })),
+    )
+    this.modal = "search"
+    void this.search.open(candidates).then((result) => {
+      this.modal = null
+      if (!result) {
+        this.refresh()
+        return
+      }
+      this.setStatus(`Jumped to ${result.id}.`)
+      this.refresh(undefined, { task: { repository: result.repository, id: result.id } })
+    })
   }
 
   private viewSelected(): void {
