@@ -13,7 +13,13 @@ import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const HOME = "/home/dev"
 
-type SeedTask = { id: string; title: string; status: TaskStatus; run?: TaskExecution["status"] }
+type SeedTask = {
+  id: string
+  title: string
+  status: TaskStatus
+  run?: TaskExecution["status"]
+  updatedAt?: string
+}
 
 async function boardView(repositoryPath: string, seeds: readonly SeedTask[]) {
   const repository = new InMemoryTaskRepository()
@@ -40,7 +46,7 @@ async function boardView(repositoryPath: string, seeds: readonly SeedTask[]) {
       description: "",
       status: seed.status,
       createdAt: FIXED_ISO,
-      updatedAt: FIXED_ISO,
+      updatedAt: seed.updatedAt ?? FIXED_ISO,
     })
     if (seed.run) await repository.upsertExecution(execution(repositoryPath, seed.id, seed.run))
   }
@@ -454,6 +460,36 @@ describe("TaskListView", () => {
     await diffStatService.refreshAll()
     view.refresh()
     expect(view.signature()).not.toBe(before)
+  })
+
+  test("shows the most recently updated task first inside a status", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Oldest", status: "pending", updatedAt: "2024-01-01T00:00:00.000Z" },
+      { id: "TASK-003", title: "Newest", status: "pending", updatedAt: "2024-03-01T00:00:00.000Z" },
+      { id: "TASK-002", title: "Middle", status: "pending", updatedAt: "2024-02-01T00:00:00.000Z" },
+    ])
+    view.refresh()
+
+    expect(view.getRows().map((row) => row.task.id)).toEqual([
+      "TASK-003",
+      "TASK-002",
+      "TASK-001",
+    ])
+  })
+
+  test("keeps the status order ahead of recency inside a project", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Old pending", status: "pending", updatedAt: "2024-01-01T00:00:00.000Z" },
+      { id: "TASK-002", title: "Fresh done", status: "done", updatedAt: "2024-05-01T00:00:00.000Z" },
+      { id: "TASK-003", title: "Fresh pending", status: "pending", updatedAt: "2024-03-01T00:00:00.000Z" },
+    ])
+    view.refresh()
+
+    expect(view.getRows().map((row) => row.task.id)).toEqual([
+      "TASK-003",
+      "TASK-001",
+      "TASK-002",
+    ])
   })
 
   test("hides tasks by status while keeping their project group", async () => {

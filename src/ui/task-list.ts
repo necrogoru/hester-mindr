@@ -144,6 +144,21 @@ function taskKey(repository: string, id: string): string {
   return JSON.stringify([repository, id])
 }
 
+/**
+ * Orders the rows of a project group: status first, then the most recently updated task, so what
+ * was touched last sits at the top of its status. The ID breaks ties, which keeps the order stable
+ * when two tasks share an update timestamp.
+ */
+function compareGroupTasks(left: Task, right: Task): number {
+  const statusDifference = TASK_STATUSES.indexOf(left.status) - TASK_STATUSES.indexOf(right.status)
+  return statusDifference || compareRecency(left, right) || left.id.localeCompare(right.id)
+}
+
+function compareRecency(left: Task, right: Task): number {
+  const difference = Date.parse(right.updatedAt) - Date.parse(left.updatedAt)
+  return Number.isNaN(difference) ? 0 : difference
+}
+
 function diffWidth(columns: TaskColumns): number {
   return columns.insertions === 0 ? 0 : columns.insertions + 1 + columns.deletions + 1 + DIFF_BLOCK_COUNT
 }
@@ -198,10 +213,7 @@ export class TaskListView {
       .map((repository) => {
         const rows = tasks
           .filter((task) => task.repository === repository && isTaskVisible(this.filter, task))
-          .sort((left, right) => {
-            const statusDifference = TASK_STATUSES.indexOf(left.status) - TASK_STATUSES.indexOf(right.status)
-            return statusDifference || left.id.localeCompare(right.id) || left.title.localeCompare(right.title)
-          })
+          .sort(compareGroupTasks)
           .map((task) => {
             const execution = this.taskService.getLatestExecution(repository, task.id)
             return {

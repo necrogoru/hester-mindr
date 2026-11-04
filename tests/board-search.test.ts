@@ -77,17 +77,17 @@ describe("board task search", () => {
     setup.renderer.root.add(board)
     board.refresh()
     await setup.flush()
-    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-012")
 
     await setup.mockInput.pressKey("/")
     await setup.waitFor(() => setup.captureCharFrame().includes("Search Tasks"))
 
-    await setup.mockInput.typeText("Task 12")
+    await setup.mockInput.typeText("Task 11")
     await setup.flush()
     await setup.mockInput.pressKey(KeyCodes.RETURN)
-    await setup.waitFor(() => selectedTaskId(setup.captureCharFrame()) === "TASK-012")
+    await setup.waitFor(() => selectedTaskId(setup.captureCharFrame()) === "TASK-011")
 
-    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-012")
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-011")
     expect(setup.captureCharFrame()).not.toContain("Search Tasks")
   })
 
@@ -98,7 +98,13 @@ describe("board task search", () => {
     setup.renderer.root.add(board)
     board.refresh()
     await setup.flush()
-    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+    // The most recently updated task is the first row, so it is where the cursor starts.
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-006")
+
+    // Leave the cursor elsewhere so jumping back proves the search order, not the cursor.
+    await setup.mockInput.pressKey(KeyCodes.ARROW_DOWN)
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-005")
 
     await setup.mockInput.pressKey("/")
     await setup.waitFor(() => setup.captureCharFrame().includes("Search Tasks"))
