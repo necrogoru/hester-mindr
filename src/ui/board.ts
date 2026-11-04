@@ -266,7 +266,6 @@ export class Board extends BoxRenderable {
     this.view.refresh(availability, selection)
     const signature = this.view.signature()
     if (signature === this.signature) return false
-    this.signature = signature
     this.renderRows()
     return true
   }
@@ -298,6 +297,10 @@ export class Board extends BoxRenderable {
   }
 
   private renderRows(): void {
+    // Moving the cursor renders the rows without going through `refresh`, so the cached signature
+    // is updated here too. Otherwise a later refresh back to a cached selection would skip the
+    // repaint and leave the cursor on the wrong row.
+    this.signature = this.view.signature()
     this.renderHeader()
     this.columnHeader.content = this.view.styledColumnHeader()
     for (const child of [...this.sections.getChildren()]) {
