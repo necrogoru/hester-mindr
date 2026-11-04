@@ -642,8 +642,8 @@ Main board:
 │                                                                                          │
 │ shop  ~/projects/shop  3 tasks                                                           │
 │   ○ TASK-004  Add vehicle search filte…  Pending                                         │
-│   ● TASK-005  Stripe webhook             In Progress  claude    running  +120 -34 ■■■■■  │
-│   Ⅱ TASK-006  Add tax rules              On Hold      claude    blocked    +8  -0 ■■■■■  │
+│   ● TASK-005  Stripe webhook             In Progress  claude    󰪟        +120 -34 ■■■■■  │
+│   Ⅱ TASK-006  Add tax rules              On Hold      claude              +8  -0 ■■■■■  │
 │                                                                                          │
 │ Ready                                                                                    │
 │                                                                                          │
@@ -652,6 +652,13 @@ Main board:
 │                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
+
+`RUN` shows the live agent state as a Nerd Font glyph, using Herdr's indicators and catppuccin
+colors: `nf-md-circle_slice_1..8` animated while starting or running, `nf-oct-blocked`,
+`nf-md-check_circle`, `nf-md-pause_circle`, and `nf-md-help_circle`. Failed, cancelled, and stopped
+executions use `nf-md-close_circle`, `nf-md-cancel`, and `nf-md-stop_circle`. The glyph shape
+distinguishes states without relying on color, and the full word remains in the task details. This
+is the only animation on the board; it stops when no visible execution is working.
 
 Task rows form one table across all projects: every column has a single width taken from its
 widest value, so columns line up regardless of title length. The column header stays above the

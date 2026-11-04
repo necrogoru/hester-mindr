@@ -27,6 +27,7 @@ import { movementForKey, taskActionForKey, type BoardMove } from "./board-keymap
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
 import { BOARD_KEY_HINTS, styledKeyHints } from "./key-hints.ts"
+import { isExecutionStatusAnimated } from "./execution-status.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import type { Project } from "../domain/project.ts"
 
@@ -76,6 +77,8 @@ const MODAL_BACKGROUND = "#282a36"
 const HELP_TEXT_COLOR = "#e5e7eb"
 // The task list's vertical scrollbar.
 const SCROLLBAR_WIDTH = 1
+// One frame of the working-agent spinner. Fast enough to read as motion, slow enough to stay calm.
+const ANIMATION_INTERVAL_MS = 130
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -108,9 +111,12 @@ export class Board extends BoxRenderable {
   private readonly keyListener: (key: KeyEvent) => void
   private readonly resizeListener: () => void
   private readonly frameListener: () => void
+  private readonly rowRenderables = new Map<string, TextRenderable>()
   private modal: Modal = null
   private signature = ""
   private pendingScrollId: string | null = null
+  private animationTimer: ReturnType<typeof setInterval> | undefined
+  private animationFrame = 0
   // Vim's `gg` needs the previous key, so a first `g` stays armed for the next keystroke.
   private gPending = false
 
@@ -248,6 +254,7 @@ export class Board extends BoxRenderable {
   }
 
   override destroy(): void {
+    this.stopAnimationTimer()
     this.renderer.keyInput.off("keypress", this.keyListener)
     this.renderer.off(CliRenderEvents.RESIZE, this.resizeListener)
     this.renderer.off(CliRenderEvents.FRAME, this.frameListener)
@@ -306,6 +313,7 @@ export class Board extends BoxRenderable {
     for (const child of [...this.sections.getChildren()]) {
       this.sections.remove(child)
     }
+    this.rowRenderables.clear()
 
     for (const [index, group] of this.view.getProjectGroups().entries()) {
       this.sections.add(this.projectHeader(group, index))
@@ -325,6 +333,7 @@ export class Board extends BoxRenderable {
 
     const selected = this.view.getSelectedRow()
     this.pendingScrollId = selected ? this.view.renderableId(selected) : null
+    this.syncAnimationTimer()
     this.renderer.requestRender()
   }
 
@@ -348,11 +357,44 @@ export class Board extends BoxRenderable {
   }
 
   private rowRenderable(row: TaskRow): TextRenderable {
-    return new TextRenderable(this.renderer, {
-      id: this.view.renderableId(row),
+    const id = this.view.renderableId(row)
+    const renderable = new TextRenderable(this.renderer, {
+      id,
       content: this.view.styledLine(row),
       wrapMode: "none",
     })
+    this.rowRenderables.set(id, renderable)
+    return renderable
+  }
+
+  /** Runs the spinner only while at least one visible execution is working. */
+  private syncAnimationTimer(): void {
+    if (!this.view.hasAnimatedRows()) {
+      this.stopAnimationTimer()
+      return
+    }
+    if (this.animationTimer !== undefined) return
+    this.animationTimer = setInterval(() => this.advanceAnimation(), ANIMATION_INTERVAL_MS)
+  }
+
+  private stopAnimationTimer(): void {
+    if (this.animationTimer === undefined) return
+    clearInterval(this.animationTimer)
+    this.animationTimer = undefined
+  }
+
+  private advanceAnimation(): void {
+    this.animationFrame += 1
+    this.view.setAnimationFrame(this.animationFrame)
+    let repainted = false
+    for (const row of this.view.getRows()) {
+      if (row.execution === undefined || !isExecutionStatusAnimated(row.execution.status)) continue
+      const renderable = this.rowRenderables.get(this.view.renderableId(row))
+      if (renderable === undefined) continue
+      renderable.content = this.view.styledLine(row)
+      repainted = true
+    }
+    if (repainted) this.renderer.requestRender()
   }
 
   private handleKey(key: KeyEvent): void {

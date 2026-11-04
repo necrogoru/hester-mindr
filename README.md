@@ -16,6 +16,7 @@ See `docs/Hester Mindr — MVP PRD.md` for the product requirements and
 - [Herdr](https://herdr.dev) 0.8.0+
 - Git
 - Claude Code, supported through Herdr's `claude` agent kind
+- A [Nerd Font](https://www.nerdfonts.com/) in the terminal, for the agent status glyphs
 
 ## Install as a Herdr plugin
 
@@ -151,11 +152,13 @@ Copy uses the native clipboard command when available and falls back to the term
 clipboard protocol.
 
 Task status is readable without color: `○` Pending, `●` In Progress, `Ⅱ` On Hold, `×` Cancelled,
-`✓` Done. Agent state (for example, `working` or `blocked`) is displayed separately. On Hold does
-not itself stop the agent. If its closed workspace is reopened and Herdr confirms the agent is gone,
-the execution is recorded as `stopped` while the task remains On Hold. Cancelling stops the agent and
-closes its task workspace before worktree cleanup; dirty worktrees require explicit confirmation,
-and the branch is retained.
+`✓` Done. Agent state is displayed separately in the `RUN` column with the same Nerd Font glyphs
+and catppuccin colors as Herdr: `` blocked, an animated `󰪞…󰪥` spinner while working, `󰗠` done,
+`󰏥` idle, and `󰋗` unknown; failed, cancelled, and stopped executions use `󰅙`, `󰜺`, and `󰙦`. The full
+word remains in the task details. On Hold does not itself stop the agent. If its closed workspace is
+reopened and Herdr confirms the agent is gone, the execution is recorded as `stopped` while the task
+remains On Hold. Cancelling stops the agent and closes its task workspace before worktree cleanup;
+dirty worktrees require explicit confirmation, and the branch is retained.
 
 Enter focuses an existing workspace. If it has been closed, Hester Mindr recreates `harness` and
 `term` tabs only when the original worktree is still registered and present. Claude receives a

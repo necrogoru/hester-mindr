@@ -7,6 +7,8 @@ import { TaskWorkflowService } from "../src/app/task-workflow-service.ts"
 import { DiffStatService } from "../src/app/diff-stat-service.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { Board } from "../src/ui/board.ts"
+import type { TaskExecution } from "../src/domain/execution.ts"
+import { WORKING_STATUS_FRAMES } from "../src/ui/execution-status.ts"
 import { FakeAgentAdapter, FakeGitClient, FakeHerdrClient, InMemoryTaskRepository } from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
@@ -114,6 +116,57 @@ describe("board layout", () => {
     expect(footer).toContain("G Bottom")
     expect(footer).toContain("D Done")
     expect(footer).toContain("q Quit")
+  })
+
+  test("animates the working status glyph on the board", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 20 })
+    const { renderer } = setup
+    const services = await seededServices()
+    await services.repository.upsertTask({
+      id: "TASK-001",
+      repository: "/repos/shop",
+      title: LONG_TITLE,
+      description: "",
+      status: "in_progress",
+      createdAt: FIXED_ISO,
+      updatedAt: FIXED_ISO,
+    })
+    const execution: TaskExecution = {
+      id: "exec-1",
+      repository: "/repos/shop",
+      taskId: "TASK-001",
+      status: "running",
+      branch: "agent/task-001",
+      worktreePath: "/repos/shop/.herdr/worktrees/TASK-001",
+      workspaceId: "ws-1",
+      paneId: "pane-1",
+      agent: { kind: "claude", name: "claude-task-001" },
+      createdAt: FIXED_ISO,
+    }
+    await services.repository.upsertExecution(execution)
+
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    destroyRenderer = () => {
+      board.destroy()
+      renderer.destroy()
+    }
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+
+    const first = frameLine(setup.captureCharFrame(), "TASK-001")
+    expect(WORKING_STATUS_FRAMES.some((frame) => first.includes(frame))).toBe(true)
+
+    let second = first
+    const deadline = Date.now() + 1_000
+    while (second === first && Date.now() < deadline) {
+      await Bun.sleep(50)
+      await setup.flush()
+      second = frameLine(setup.captureCharFrame(), "TASK-001")
+    }
+
+    expect(second).not.toBe(first)
+    expect(WORKING_STATUS_FRAMES.some((frame) => second.includes(frame))).toBe(true)
   })
 
   test("scrolls the list to keep the selected row visible", async () => {

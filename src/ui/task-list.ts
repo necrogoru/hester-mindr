@@ -27,6 +27,11 @@ import {
   taskStatusLabel,
   taskStatusMarker,
 } from "./task-status.ts"
+import {
+  executionStatusColor,
+  executionStatusGlyph,
+  isExecutionStatusAnimated,
+} from "./execution-status.ts"
 
 export interface TaskRow {
   key: string
@@ -169,6 +174,7 @@ export class TaskListView {
   private selectedIndex = 0
   private availability = new Map<string, boolean>()
   private width: number | undefined
+  private animationFrame = 0
   private filter: TaskFilter = NO_TASK_FILTER
   private filterProjects: readonly FilterProject[] = []
   private naturalColumns: TaskColumns = {
@@ -261,6 +267,18 @@ export class TaskListView {
   /** Sets the cells available to each row; `undefined` sizes columns to their content. */
   setWidth(width: number | undefined): void {
     this.width = width === undefined ? undefined : Math.max(0, Math.floor(width))
+  }
+
+  /** Advances the working spinner without rebuilding rows or changing the refresh signature. */
+  setAnimationFrame(frame: number): void {
+    this.animationFrame = Number.isFinite(frame) ? Math.max(0, Math.trunc(frame)) : 0
+  }
+
+  /** Whether any visible row is showing a working agent. */
+  hasAnimatedRows(): boolean {
+    return this.rows.some(
+      (row) => row.execution !== undefined && isExecutionStatusAnimated(row.execution.status),
+    )
   }
 
   getProjectGroups(): readonly ProjectTaskGroup[] {
@@ -379,7 +397,13 @@ export class TaskListView {
       title: widest(this.rows.map((row) => singleLine(row.task.title)), HEADERS.title),
       status: widest(this.rows.map((row) => taskStatusLabel(row.task.status)), HEADERS.status),
       agent: executions.length === 0 ? 0 : widest(executions.map((e) => e.agent.kind), HEADERS.agent),
-      run: executions.length === 0 ? 0 : widest(executions.map((e) => e.status), HEADERS.run),
+      run:
+        executions.length === 0
+          ? 0
+          : widest(
+              executions.map((e) => executionStatusGlyph(e.status, this.animationFrame)),
+              HEADERS.run,
+            ),
       insertions: diffs.length === 0 ? 0 : widest(diffs.map(formatInsertions), ""),
       deletions: diffs.length === 0 ? 0 : widest(diffs.map(formatDeletions), ""),
     }
@@ -409,7 +433,11 @@ export class TaskListView {
       chunks.push(chunk(`${COLUMN_GAP}${fitText(row.execution?.agent.kind ?? "", columns.agent)}`, { fg: MUTED_COLOR }))
     }
     if (columns.run > 0) {
-      chunks.push(chunk(`${COLUMN_GAP}${fitText(row.execution?.status ?? "", columns.run)}`, { fg: MUTED_COLOR }))
+      const execution = row.execution
+      const glyph =
+        execution === undefined ? "" : executionStatusGlyph(execution.status, this.animationFrame)
+      const color = execution === undefined ? MUTED_COLOR : executionStatusColor(execution.status)
+      chunks.push(chunk(`${COLUMN_GAP}${fitText(glyph, columns.run)}`, { fg: color }))
     }
     if (columns.insertions > 0) {
       chunks.push(...(row.diff ? diffChunks(row.diff, columns) : [chunk(" ".repeat(COLUMN_GAP.length + diffWidth(columns)))]))

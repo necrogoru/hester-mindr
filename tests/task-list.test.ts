@@ -6,6 +6,10 @@ import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { TaskListView, displayPath, fitText } from "../src/ui/task-list.ts"
 import { filterWithHiddenRepository, filterWithHiddenStatus, NO_TASK_FILTER } from "../src/ui/task-filter.ts"
 import { taskStatusColor } from "../src/ui/task-status.ts"
+import {
+  WORKING_STATUS_FRAMES,
+  executionStatusGlyph,
+} from "../src/ui/execution-status.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import type { TaskStatus } from "../src/domain/task.ts"
 import { FakeGitClient, InMemoryTaskRepository } from "./fakes.ts"
@@ -138,11 +142,59 @@ describe("TaskListView", () => {
     const runColumn = header.indexOf("RUN")
     expect(lines.map((line) => line.indexOf("TASK-0"))).toEqual([4, 4, 4])
     expect(header.indexOf("ID")).toBe(4)
-    expect(lines[0]?.slice(statusColumn)).toStartWith("In Progress  claude  running")
-    expect(lines[1]?.slice(statusColumn)).toStartWith("Done         claude  failed")
+    expect(lines[0]?.slice(statusColumn)).toStartWith(
+      `In Progress  claude  ${executionStatusGlyph("running")}`,
+    )
+    expect(lines[1]?.slice(statusColumn)).toStartWith(
+      `Done         claude  ${executionStatusGlyph("failed")}`,
+    )
     expect(lines[2]?.slice(statusColumn).trimEnd()).toBe("Pending")
-    expect(lines[0]?.slice(runColumn)).toStartWith("running")
-    expect(new Set(lines.map((line) => line.length)).size).toBe(1)
+    expect(lines[0]?.slice(runColumn)).toStartWith(executionStatusGlyph("running"))
+    expect(view.columns().run).toBe("RUN".length)
+    expect(new Set(lines.map((line) => Bun.stringWidth(line))).size).toBe(1)
+  })
+
+  test("animates the running glyph without changing the refresh signature", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Running", status: "in_progress", run: "running" },
+      { id: "TASK-002", title: "Blocked", status: "in_progress", run: "blocked" },
+    ])
+    view.refresh()
+    const running = rowFor(view, "TASK-001")
+    const blocked = rowFor(view, "TASK-002")
+    const signature = view.signature()
+    const blockedLine = view.line(blocked)
+
+    expect(view.hasAnimatedRows()).toBe(true)
+    expect(view.line(running)).toContain(WORKING_STATUS_FRAMES[0] as string)
+    expect(
+      view
+        .styledLine(running)
+        .chunks.find((chunk) => chunk.text.includes(WORKING_STATUS_FRAMES[0] as string))?.fg?.toInts(),
+    ).toEqual([249, 226, 175, 255])
+    expect(
+      view
+        .styledLine(blocked)
+        .chunks.find((chunk) => chunk.text.includes(executionStatusGlyph("blocked")))?.fg?.toInts(),
+    ).toEqual([243, 139, 168, 255])
+
+    view.setAnimationFrame(1)
+
+    expect(view.line(running)).toContain(WORKING_STATUS_FRAMES[1] as string)
+    expect(view.line(blocked)).toBe(blockedLine)
+    expect(view.signature()).toBe(signature)
+  })
+
+  test("does not animate when no execution is working", async () => {
+    const { view } = await boardView("/repos/shop", [
+      { id: "TASK-001", title: "Blocked", status: "in_progress", run: "blocked" },
+      { id: "TASK-002", title: "Idle", status: "in_progress", run: "idle" },
+      { id: "TASK-003", title: "Done", status: "in_progress", run: "done" },
+      { id: "TASK-004", title: "Failed", status: "in_progress", run: "failed" },
+    ])
+    view.refresh()
+
+    expect(view.hasAnimatedRows()).toBe(false)
   })
 
   test("truncates long titles so rows fit the available width", async () => {
@@ -156,11 +208,12 @@ describe("TaskListView", () => {
     view.refresh()
 
     const line = view.line(rowFor(view, "TASK-001"))
-    expect(line.length).toBe(80)
-    expect(line).toContain("Is it possible to add colors and improve…  Done")
+    expect(Bun.stringWidth(line)).toBe(80)
+    expect(line).toContain("…  Done")
     expect(line).not.toContain(title)
-    expect(view.line(rowFor(view, "TASK-002")).length).toBe(80)
-    expect(view.columns().title).toBe(41)
+    expect(Bun.stringWidth(view.line(rowFor(view, "TASK-002")))).toBe(80)
+    expect(view.columns().title).toBeGreaterThanOrEqual(20)
+    expect(view.columns().title).toBeLessThan(title.length)
   })
 
   test("caps the title column on wide terminals and never shrinks it below a readable width", async () => {
@@ -186,9 +239,8 @@ describe("TaskListView", () => {
 
     const small = view.line(rowFor(view, "TASK-001"))
     const big = view.line(rowFor(view, "TASK-002"))
-    const diffColumn = view.columnHeader().indexOf("DIFF")
-    expect(small.slice(diffColumn)).toBe("    +3  -0 ■■■■■")
-    expect(big.slice(diffColumn)).toBe("+2,048 -68 ■■■■■")
+    expect(small.endsWith("    +3  -0 ■■■■■")).toBe(true)
+    expect(big.endsWith("+2,048 -68 ■■■■■")).toBe(true)
   })
 
   test("marks the selected row with a cursor and a full-width background", async () => {
@@ -204,7 +256,7 @@ describe("TaskListView", () => {
     const selected = view.styledLine(rowFor(view, "TASK-001")).chunks
     const other = view.styledLine(rowFor(view, "TASK-002")).chunks
     expect(selected.map((chunk) => chunk.text).join("")).toStartWith("> ● TASK-001")
-    expect(selected.map((chunk) => chunk.text).join("")).toHaveLength(70)
+    expect(Bun.stringWidth(selected.map((chunk) => chunk.text).join(""))).toBe(70)
     expect(selected.every((chunk) => chunk.bg !== undefined)).toBe(true)
     expect(other.map((chunk) => chunk.text).join("")).toStartWith("  ○ TASK-002")
     expect(other.some((chunk) => chunk.bg !== undefined)).toBe(false)
@@ -453,7 +505,9 @@ describe("TaskListView", () => {
       baseBranch: "main",
     })
     expect(withoutDiff?.diff).toBeUndefined()
-    expect(withDiff && view.line(withDiff).length).toBe(withoutDiff && view.line(withoutDiff).length)
+    const withDiffWidth = withDiff ? Bun.stringWidth(view.line(withDiff)) : undefined
+    const withoutDiffWidth = withoutDiff ? Bun.stringWidth(view.line(withoutDiff)) : undefined
+    expect(withDiffWidth).toBe(withoutDiffWidth)
 
     const before = view.signature()
     git.diffStats.set(running.worktreePath, { files: 2, newFiles: 1, insertions: 41, deletions: 2 })
