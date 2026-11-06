@@ -298,6 +298,8 @@ export class FakeHerdrClient implements HerdrClient {
   getAgentStatusError?: Error
   workspaceExistsError?: Error
   agentStatus: AgentStatus = "unknown"
+  agentPresenceByTarget?: Set<string>
+  agentStatusByTarget?: ReadonlyMap<string, AgentStatus>
 
   readonly createWorkspaceCalls: CreateWorkspaceInput[] = []
   readonly createTabCalls: CreateTabInput[] = []
@@ -368,12 +370,18 @@ export class FakeHerdrClient implements HerdrClient {
   async interruptAgent(name: string): Promise<void> {
     this.interruptAgentCalls.push(name)
     if (this.interruptAgentError !== undefined) throw this.interruptAgentError
-    if (this.interruptAgentStops) this.agentPresent = false
+    if (this.interruptAgentStops) {
+      this.agentPresent = false
+      this.agentPresenceByTarget?.delete(name)
+    }
   }
 
   async isAgentPresent(name: string): Promise<boolean> {
     this.isAgentPresentCalls.push(name)
     if (this.isAgentPresentError !== undefined) throw this.isAgentPresentError
+    if (this.agentPresenceByTarget !== undefined) {
+      return this.agentPresenceByTarget.has(name)
+    }
     return this.agentPresent
   }
 
@@ -382,6 +390,9 @@ export class FakeHerdrClient implements HerdrClient {
     if (this.getAgentStatusError !== undefined) {
       throw this.getAgentStatusError
     }
+    if (this.agentStatusByTarget?.has(name)) {
+      return this.agentStatusByTarget.get(name) ?? "unknown"
+    }
     return this.agentStatus
   }
 }
@@ -389,6 +400,7 @@ export class FakeHerdrClient implements HerdrClient {
 export class FakeAgentAdapter implements AgentAdapter {
   readonly kind: AgentKind = "claude"
   startError?: Error
+  readonly startErrors: Error[] = []
   promptError?: Error
 
   readonly startCalls: AgentStartContext[] = []
@@ -396,6 +408,10 @@ export class FakeAgentAdapter implements AgentAdapter {
 
   async start(context: AgentStartContext): Promise<void> {
     this.startCalls.push({ ...context })
+    const queuedError = this.startErrors.shift()
+    if (queuedError !== undefined) {
+      throw queuedError
+    }
     if (this.startError !== undefined) {
       throw this.startError
     }

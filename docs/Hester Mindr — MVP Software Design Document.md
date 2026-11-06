@@ -351,12 +351,12 @@ interface HerdrClient {
     prompt: string
   ): Promise<void>
 
-  interruptAgent(name: string): Promise<void>
+  interruptAgent(target: string): Promise<void>
 
-  isAgentPresent(name: string): Promise<boolean>
+  isAgentPresent(target: string): Promise<boolean>
 
   getAgentStatus(
-    name: string
+    target: string
   ): Promise<AgentStatus>
 }
 
@@ -557,9 +557,14 @@ workspace ✓
 agent start ✗
 ```
 
-Do NOT silently delete everything.
+Do NOT silently delete everything. When `agent start` returns an error, check Herdr before deciding
+whether startup failed. If the agent is present and idle or done, continue and submit the task prompt
+once. If it is present but not ready, do not start or prompt it again; preserve the failure so refresh
+can reconcile the live agent. If it is absent, retry startup once after 250 ms. If Herdr presence
+cannot be checked, do not retry because a duplicate may already be running.
 
-Persist the execution failure and error; return the task to Pending for retry:
+Only after the bounded retry confirms that no agent started should Hester Mindr persist the execution
+failure and return the task to Pending:
 
 ```text
 execution.status = "failed"
@@ -577,8 +582,8 @@ The UI should display:
 and expose the error details.
 
 The user can retry a Pending task with a failed execution using `a`. A retry creates a new execution ID, branch, worktree,
-and Herdr workspace, leaving the failed attempt metadata available for diagnosis. Automatic retry
-is not required.
+and Herdr workspace, leaving the failed attempt metadata available for diagnosis. Automatic retries
+across separate executions are not required.
 
 ## 12. Status Synchronization
 
@@ -614,6 +619,20 @@ restores the saved pre-hold task status; a task that was In Progress may start a
 when no execution is active. If an agent
 is still present but its workspace is missing, report the mismatch and preserve state rather than
 starting a duplicate.
+
+During refresh, a latest execution recorded as Failed may be reconciled when it has saved workspace
+and agent metadata, is not marked closed, no newer execution is active, and Herdr confirms that the
+agent is present. Read the current Herdr status and restore the execution's live state without
+resending the task prompt; a user may have continued the harness manually. Keep the failure when the
+agent is absent or its status cannot be read. Do not reconcile an older failed
+attempt over a newer execution. This covers Herdr startup errors that leave an agent present,
+without treating a failed attempt as live when Herdr confirms it has stopped. Resolve Herdr targets by
+saved agent name first, then the execution's recorded pane ID, because a live agent may not have a
+name in Herdr's current session. Cache absent-agent checks for at most 30 seconds so periodic refreshes
+do not repeatedly spawn Herdr commands, but a user retry must always check again. If the presence
+check is unavailable, refuse to create a second execution until the existing Herdr state can be
+verified. When a failed start is retried, check for an agent after each start error: adopt it only if
+Herdr reports it ready, and retry once after 250 ms only when Herdr confirms no agent is present.
 
 ### Cancellation cleanup
 
@@ -653,12 +672,14 @@ Main board:
 ╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-`RUN` shows the live agent state as a Nerd Font glyph, using Herdr's indicators and catppuccin
-colors: `nf-md-circle_slice_1..8` animated while starting or running, `nf-oct-blocked`,
+`RUN` shows the live agent state as a Nerd Font glyph: `nf-md-circle_slice_1..8` animated while
+starting or running, `nf-oct-blocked`,
 `nf-md-check_circle`, `nf-md-pause_circle`, and `nf-md-help_circle`. Failed, cancelled, and stopped
 executions use `nf-md-close_circle`, `nf-md-cancel`, and `nf-md-stop_circle`. The glyph shape
 distinguishes states without relying on color, and the full word remains in the task details. This
-is the only animation on the board; it stops when no visible execution is working.
+is the only animation on the board; it stops when no visible execution is working. Running uses the
+board blue (`#89b4fa`); blocked and failed use the alert red (`#f38ba8`), with the remaining states
+using their existing muted, green, teal, or yellow colors.
 
 Task rows form one table across all projects: every column has a single width taken from its
 widest value, so columns line up regardless of title length. The column header stays above the

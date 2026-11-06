@@ -45,11 +45,11 @@ export interface HerdrClient {
 
   promptAgent(name: string, prompt: string): Promise<void>
 
-  interruptAgent(name: string): Promise<void>
+  interruptAgent(target: string): Promise<void>
 
-  isAgentPresent(name: string): Promise<boolean>
+  isAgentPresent(target: string): Promise<boolean>
 
-  getAgentStatus(name: string): Promise<AgentStatus>
+  getAgentStatus(target: string): Promise<AgentStatus>
 }
 
 export class HerdrCommandError extends Error {
@@ -182,11 +182,11 @@ export class BunHerdrClient implements HerdrClient {
     await this.runOrThrow(["agent", "prompt", name, prompt])
   }
 
-  async interruptAgent(name: string): Promise<void> {
-    await this.runOrThrow(["agent", "send-keys", name, "ctrl+c"])
+  async interruptAgent(target: string): Promise<void> {
+    await this.runOrThrow(["agent", "send-keys", target, "ctrl+c"])
   }
 
-  async isAgentPresent(name: string): Promise<boolean> {
+  async isAgentPresent(target: string): Promise<boolean> {
     const args = ["agent", "list"]
     const json = await this.runJson(args)
     const result = isRecord(json) ? json.result : undefined
@@ -199,11 +199,15 @@ export class BunHerdrClient implements HerdrClient {
         0,
       )
     }
-    return agents.some((agent) => isRecord(agent) && agent.name === name)
+    return agents.some(
+      (agent) =>
+        isRecord(agent) &&
+        (agent.name === target || agent.pane_id === target),
+    )
   }
 
-  async getAgentStatus(name: string): Promise<AgentStatus> {
-    const args = ["agent", "get", name]
+  async getAgentStatus(target: string): Promise<AgentStatus> {
+    const args = ["agent", "get", target]
     const result = await this.run(args)
     if (result.exitCode !== 0) return "unknown"
 
@@ -222,7 +226,7 @@ export class BunHerdrClient implements HerdrClient {
     if (value === undefined) return "unknown"
     if (!isAgentStatus(value)) {
       throw new HerdrCommandError(
-        `Unexpected agent status "${value}" for ${name}.`,
+        `Unexpected agent status "${value}" for ${target}.`,
         args,
         result.stderr,
         result.exitCode,
@@ -248,8 +252,11 @@ export class BunHerdrClient implements HerdrClient {
   private async runOrThrow(args: string[]): Promise<HerdrRunResult> {
     const result = await this.run(args)
     if (result.exitCode !== 0) {
+      const stderr = result.stderr.trim().replace(/\s+/g, " ")
       throw new HerdrCommandError(
-        `herdr ${args.join(" ")} failed with exit code ${result.exitCode}.`,
+        `herdr ${args.join(" ")} failed with exit code ${result.exitCode}.${
+          stderr === "" ? "" : ` Herdr said: ${stderr}`
+        }`,
         args,
         result.stderr,
         result.exitCode,

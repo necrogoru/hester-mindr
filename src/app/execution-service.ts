@@ -16,6 +16,11 @@ import {
   buildWorktreePath,
 } from "./prompt-builder.ts"
 
+const FAILED_EXECUTION_AGENT_CHECK_INTERVAL_MS = 30_000
+const AGENT_START_RETRY_DELAY_MS = 250
+
+type FailedExecutionReconciliation = "reconciled" | "absent" | "unavailable" | "skipped"
+
 export class ExecutionError extends Error {
   constructor(
     message: string,
@@ -71,6 +76,7 @@ export interface ExecutionCancellationResult {
 export class ExecutionService {
   private readonly starting = new Set<string>()
   private readonly opening = new Set<string>()
+  private readonly failedExecutionAgentCheckedAt = new Map<string, number>()
 
   constructor(private readonly deps: ExecutionServiceDeps) {}
 
@@ -111,6 +117,19 @@ export class ExecutionService {
 
     this.starting.add(startingKey)
     try {
+      const previous = this.deps.repository.getLatestExecutionForTask(repository, taskId)
+      if (previous?.status === "failed") {
+        const reconciliation = await this.reconcileFailedExecution(previous, true)
+        if (reconciliation === "unavailable") {
+          throw new ExecutionError(
+            `Could not verify the previous Herdr agent for ${taskId}; refusing to start a duplicate.`,
+            previous,
+          )
+        }
+        if (this.deps.repository.getActiveExecutionForTask(repository, taskId)) {
+          throw new ActiveExecutionError(taskId)
+        }
+      }
       return await this.runStartTransaction(task)
     } finally {
       this.starting.delete(startingKey)
@@ -170,7 +189,7 @@ export class ExecutionService {
     const resumeAgent = task.status === "in_progress"
     const stoppedOnHold = task.status === "on_hold"
     if (resumeAgent || stoppedOnHold) {
-      if (await this.deps.herdr.isAgentPresent(execution.agent.name)) {
+      if (await this.findAgentTarget(execution) !== undefined) {
         throw new ExecutionError(
           `Task ${taskId} workspace is missing but its agent is still present in Herdr; refusing to start a duplicate.`,
           execution,
@@ -246,7 +265,7 @@ export class ExecutionService {
       await this.deps.herdr.focusWorkspace(workspace.workspaceId)
     } catch (error) {
       if (resumeAgent) {
-        const agentMayBeRunning = agentStarted || await this.agentPresenceUnknownOrPresent(execution.agent.name)
+        const agentMayBeRunning = agentStarted || await this.agentPresenceUnknownOrPresent(execution)
         updated = {
           ...updated,
           status: agentMayBeRunning ? "running" : "stopped",
@@ -275,11 +294,15 @@ export class ExecutionService {
     const execution = this.deps.repository.getLatestExecutionForTask(repository, taskId)
     if (!execution) return { state: "complete" }
 
-    if (execution.workspaceId !== "" && execution.agent.name !== "") {
+    if (
+      execution.workspaceId !== "" &&
+      (execution.agent.name !== "" || execution.paneId !== "")
+    ) {
       try {
-        if (await this.deps.herdr.isAgentPresent(execution.agent.name)) {
-          await this.deps.herdr.interruptAgent(execution.agent.name)
-          if (!(await this.waitForAgentExit(execution.agent.name))) {
+        const target = await this.findAgentTarget(execution)
+        if (target !== undefined) {
+          await this.deps.herdr.interruptAgent(target)
+          if (!(await this.waitForAgentExit(target))) {
             return this.recordCancellationFailure(
               execution,
               taskId,
@@ -419,20 +442,42 @@ export class ExecutionService {
   ): Promise<TaskExecution | undefined> {
     const execution = this.deps.repository.getActiveExecutionForTask(repository, taskId)
     if (!execution) return undefined
-    if (execution.workspaceId === "" || execution.agent.name === "") return execution
+    return this.refreshExecution(execution)
+  }
+
+  async refreshAll(): Promise<void> {
+    for (const execution of this.deps.repository.listExecutions()) {
+      if (execution.status === "failed") {
+        await this.reconcileFailedExecution(execution)
+        continue
+      }
+      if (isTerminalExecution(execution.status)) continue
+      if (execution.workspaceId === "") continue
+      await this.refresh(execution.taskId, execution.repository)
+    }
+  }
+
+  private async refreshExecution(
+    execution: TaskExecution,
+    confirmedAgentTarget?: string,
+  ): Promise<TaskExecution> {
+    if (execution.workspaceId === "" || herdrAgentTargets(execution).length === 0) return execution
 
     let agentStatus: AgentStatus
     try {
-      agentStatus = await this.deps.herdr.getAgentStatus(execution.agent.name)
+      agentStatus =
+        confirmedAgentTarget === undefined
+          ? await this.getAgentStatusForExecution(execution)
+          : await this.deps.herdr.getAgentStatus(confirmedAgentTarget)
     } catch (error) {
       this.deps.logger.error("agent.status.failed", this.fields(execution), error)
       return execution
     }
 
     let nextStatus = mapAgentStatus(agentStatus)
-    if (nextStatus === "unknown") {
+    if (nextStatus === "unknown" && confirmedAgentTarget === undefined) {
       try {
-        if (!(await this.deps.herdr.isAgentPresent(execution.agent.name))) {
+        if ((await this.findAgentTarget(execution)) === undefined) {
           nextStatus = "stopped"
         }
       } catch (error) {
@@ -445,10 +490,12 @@ export class ExecutionService {
     const updated: TaskExecution = { ...execution, status: nextStatus }
     if (nextStatus === "done" || nextStatus === "failed") {
       updated.completedAt = timestamp
+    } else if (execution.status === "failed") {
+      updated.completedAt = undefined
     }
     await this.deps.repository.upsertExecution(updated)
 
-    const task = this.deps.repository.getTask(execution.repository, taskId)
+    const task = this.deps.repository.getTask(execution.repository, execution.taskId)
     if (task) {
       await this.deps.repository.upsertTask({
         ...task,
@@ -469,12 +516,53 @@ export class ExecutionService {
     return updated
   }
 
-  async refreshAll(): Promise<void> {
-    for (const execution of this.deps.repository.listExecutions()) {
-      if (isTerminalExecution(execution.status)) continue
-      if (execution.workspaceId === "") continue
-      await this.refresh(execution.taskId, execution.repository)
+  private async reconcileFailedExecution(
+    execution: TaskExecution,
+    forcePresenceCheck = false,
+  ): Promise<FailedExecutionReconciliation> {
+    const latest = this.deps.repository.getLatestExecutionForTask(
+      execution.repository,
+      execution.taskId,
+    )
+    const active = this.deps.repository.getActiveExecutionForTask(
+      execution.repository,
+      execution.taskId,
+    )
+    if (
+      latest?.id !== execution.id ||
+      active !== undefined ||
+      execution.workspaceId === "" ||
+      herdrAgentTargets(execution).length === 0 ||
+      execution.workspaceClosed === true ||
+      execution.worktreeRemoved === true
+    ) {
+      return "skipped"
     }
+    if (!this.deps.repository.getTask(execution.repository, execution.taskId)) return "skipped"
+
+    const checkedAt = this.now().getTime()
+    const previousCheck = this.failedExecutionAgentCheckedAt.get(execution.id)
+    if (
+      !forcePresenceCheck &&
+      previousCheck !== undefined &&
+      checkedAt - previousCheck < FAILED_EXECUTION_AGENT_CHECK_INTERVAL_MS
+    ) {
+      return "skipped"
+    }
+    this.failedExecutionAgentCheckedAt.set(execution.id, checkedAt)
+
+    let target: string | undefined
+    try {
+      target = await this.findAgentTarget(execution)
+    } catch (error) {
+      this.deps.logger.error("agent.presence.failed", this.fields(execution), error)
+      return "unavailable"
+    }
+    if (target === undefined) return "absent"
+
+    this.failedExecutionAgentCheckedAt.delete(execution.id)
+    const updated = await this.refreshExecution(execution, target)
+    return updated.status === "failed" ? "unavailable" : "reconciled"
   }
 
   private async runStartTransaction(task: Task): Promise<TaskExecution> {
@@ -543,12 +631,7 @@ export class ExecutionService {
       execution.terminalPaneId = terminal.rootPaneId
       await this.deps.repository.upsertExecution(execution)
 
-      await this.deps.agents.start({
-        name: execution.agent.name,
-        kind: execution.agent.kind,
-        paneId: workspace.rootPaneId,
-        cwd: execution.worktreePath,
-      })
+      await this.startAgentWithRecovery(execution)
 
       execution.startedAt = this.nowIso()
       await this.deps.repository.upsertExecution(execution)
@@ -626,20 +709,81 @@ export class ExecutionService {
     return { state, execution: updated, message }
   }
 
-  private async waitForAgentExit(agentName: string): Promise<boolean> {
+  private async waitForAgentExit(target: string): Promise<boolean> {
     const timeoutMs = this.deps.agentStopTimeoutMs ?? 5_000
     const intervalMs = this.deps.agentStopPollIntervalMs ?? 100
     const deadline = Date.now() + timeoutMs
     while (true) {
-      if (!(await this.deps.herdr.isAgentPresent(agentName))) return true
+      if (!(await this.deps.herdr.isAgentPresent(target))) return true
       if (Date.now() >= deadline) return false
       await new Promise<void>((resolve) => setTimeout(resolve, intervalMs))
     }
   }
 
-  private async agentPresenceUnknownOrPresent(agentName: string): Promise<boolean> {
+  private async findAgentTarget(execution: TaskExecution): Promise<string | undefined> {
+    for (const target of herdrAgentTargets(execution)) {
+      if (await this.deps.herdr.isAgentPresent(target)) return target
+    }
+    return undefined
+  }
+
+  private async startAgentWithRecovery(execution: TaskExecution): Promise<void> {
+    const context = {
+      name: execution.agent.name,
+      kind: execution.agent.kind,
+      paneId: execution.paneId,
+      cwd: execution.worktreePath,
+    }
+
+    let lastError: unknown
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.deps.agents.start(context)
+        return
+      } catch (error) {
+        lastError = error
+
+        let target: string | undefined
+        try {
+          target = await this.findAgentTarget(execution)
+        } catch (presenceError) {
+          this.deps.logger.error("agent.presence.failed", this.fields(execution), presenceError)
+          throw error
+        }
+
+        if (target !== undefined) {
+          let status: AgentStatus
+          try {
+            status = await this.deps.herdr.getAgentStatus(target)
+          } catch (statusError) {
+            this.deps.logger.error("agent.status.failed", this.fields(execution), statusError)
+            throw error
+          }
+          if (status === "idle" || status === "done") return
+          throw error
+        }
+
+        if (attempt === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, AGENT_START_RETRY_DELAY_MS))
+        }
+      }
+    }
+
+    throw lastError
+  }
+
+  private async getAgentStatusForExecution(execution: TaskExecution): Promise<AgentStatus> {
+    let status: AgentStatus = "unknown"
+    for (const target of herdrAgentTargets(execution)) {
+      status = await this.deps.herdr.getAgentStatus(target)
+      if (status !== "unknown") return status
+    }
+    return status
+  }
+
+  private async agentPresenceUnknownOrPresent(execution: TaskExecution): Promise<boolean> {
     try {
-      return await this.deps.herdr.isAgentPresent(agentName)
+      return (await this.findAgentTarget(execution)) !== undefined
     } catch {
       return true
     }
@@ -655,8 +799,16 @@ export class ExecutionService {
   }
 
   private nowIso(): string {
-    return (this.deps.now ?? (() => new Date()))().toISOString()
+    return this.now().toISOString()
   }
+
+  private now(): Date {
+    return (this.deps.now ?? (() => new Date()))()
+  }
+}
+
+function herdrAgentTargets(execution: TaskExecution): string[] {
+  return [...new Set([execution.agent.name, execution.paneId].filter((target) => target !== ""))]
 }
 
 export function mapAgentStatus(status: AgentStatus): ExecutionStatus {

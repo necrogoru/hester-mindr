@@ -39,10 +39,11 @@ describe("execution status presentation", () => {
     expect(executionStatusGlyph("running", 1.9)).toBe(WORKING_STATUS_FRAMES[1] as string)
   })
 
-  test("uses Herdr's catppuccin colors for the agent states", () => {
+  test("uses the workspace blue for running while preserving other status colors", () => {
     expect(executionStatusColor("starting")).toBe("#f9e2af")
-    expect(executionStatusColor("running")).toBe("#f9e2af")
+    expect(executionStatusColor("running")).toBe("#89b4fa")
     expect(executionStatusColor("blocked")).toBe("#f38ba8")
+    expect(executionStatusColor("failed")).toBe("#f38ba8")
     expect(executionStatusColor("done")).toBe("#94e2d5")
     expect(executionStatusColor("idle")).toBe("#a6e3a1")
     expect(executionStatusColor("unknown")).toBe("#6c7086")

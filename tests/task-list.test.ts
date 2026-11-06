@@ -171,7 +171,7 @@ describe("TaskListView", () => {
       view
         .styledLine(running)
         .chunks.find((chunk) => chunk.text.includes(WORKING_STATUS_FRAMES[0] as string))?.fg?.toInts(),
-    ).toEqual([249, 226, 175, 255])
+    ).toEqual([137, 180, 250, 255])
     expect(
       view
         .styledLine(blocked)

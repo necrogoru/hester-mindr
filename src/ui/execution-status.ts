@@ -27,7 +27,7 @@ const STATIC_GLYPHS: Record<Exclude<ExecutionStatus, "starting" | "running">, st
 
 const STATUS_COLORS: Record<ExecutionStatus, string> = {
   starting: "#f9e2af",
-  running: "#f9e2af",
+  running: "#89b4fa",
   blocked: "#f38ba8",
   idle: "#a6e3a1",
   done: "#94e2d5",
@@ -49,7 +49,7 @@ export function executionStatusGlyph(status: ExecutionStatus, frame = 0): string
   return STATIC_GLYPHS[status]
 }
 
-/** Herdr's catppuccin palette for each agent state. */
+/** Uses the workspace blue for running agents and the matching status colors otherwise. */
 export function executionStatusColor(status: ExecutionStatus): string {
   return STATUS_COLORS[status]
 }

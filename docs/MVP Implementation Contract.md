@@ -207,8 +207,9 @@ export interface HerdrClient {
   renameTab(tabId: string, label: string): Promise<void>
   closeWorkspace(workspaceId: string): Promise<void>
   workspaceExists(workspaceId: string): Promise<boolean>
-  interruptAgent(name: string): Promise<void>
-  isAgentPresent(name: string): Promise<boolean>
+  interruptAgent(target: string): Promise<void>
+  isAgentPresent(target: string): Promise<boolean>
+  getAgentStatus(target: string): Promise<AgentStatus>
 }
 ```
 
@@ -233,15 +234,16 @@ Behavior:
     This call blocks until Herdr detects the agent as ready (up to 30s). Pass through a
     `--timeout` of `"60000"` to give slow starts headroom.
   - `promptAgent`: `["agent","prompt",name,prompt]` — pass the prompt as ONE argv element.
-  - `interruptAgent`: `["agent","send-keys",name,"ctrl+c"]`.
-  - `isAgentPresent`: `["agent","list"]`; inspect `result.agents[].name` to verify that a stop
-    request actually removed the agent.
-  - `getAgentStatus(name)`: `["agent","get",name]`. Read
+  - `interruptAgent`: `["agent","send-keys",target,"ctrl+c"]`; targets may be agent names or pane IDs.
+  - `isAgentPresent`: `["agent","list"]`; match `result.agents[].name` for a named agent or
+    `result.agents[].pane_id` for a pane target.
+  - `getAgentStatus(target)`: `["agent","get",target]`. Read
     `json.result.agent.agent_status`, fall back to `json.result.agent_status`. If the agent is
     not found, or the binary is missing, or the response cannot be parsed, return `"unknown"`
     (do not throw). Log nothing here; the caller logs. Reject only when `isAgentStatus` fails
     on a value that was actually present.
-- On non-zero exit, throw `HerdrCommandError` with stderr included.
+- On non-zero exit, throw `HerdrCommandError` with stderr included in both its `stderr` property and
+  user-facing message.
 
 ### 3.3 Agent adapters (`src/infrastructure/agents/*.ts`)
 
@@ -373,6 +375,22 @@ missing worktree is never recreated.
 removes the worktree only after ownership and dirty-state checks. It retains the branch and returns
 `complete`, `retained`, or `incomplete` cleanup state.
 
+`refreshAll()` maps Herdr status for active executions. It may also reconcile the latest failed
+execution with saved workspace and agent metadata when it is not marked closed, no newer execution is
+active, and Herdr confirms that the agent is present. In that case, update the execution from Herdr's
+current status without resending the task prompt; the harness may have been continued manually.
+Otherwise retain the failure. Resolve Herdr targets by saved agent name first, then
+recorded pane ID, because an agent may be present without a name. Never reconcile an older failed
+execution over a newer run. Cache absent-agent checks for at most 30 seconds; a user retry bypasses
+the cache and checks Herdr before creating another execution. If the presence check fails, refuse the
+retry rather than risk duplicating a live agent.
+
+When `AgentAdapter.start()` fails, `ExecutionService` checks Herdr before retrying. If an agent is
+present and `idle` or `done`, continue with the task prompt once. If it is present in another state,
+do not restart or prompt it; preserve the failure for refresh reconciliation. If absent, retry once
+after 250 ms. If presence cannot be verified, do not retry. A failed execution retry checks its
+previous agent again before creating a new worktree and workspace.
+
 Constructors:
 
 ```ts
@@ -494,6 +512,8 @@ export class HesterMindrApp {
   - on hold: `Ⅱ TASK-003  Availability                On Hold      claude  blocked`
   - cancelled: `× TASK-005  Remove old endpoint         Cancelled`
   - done: `✓ TASK-001  Add pagination              Done`
+- `RUN` uses a blue `#89b4fa` for running, and the existing alert color for blocked and failed
+  executions. Glyphs distinguish statuses without relying on color.
 - Column widths come from the widest value in each column. The title column is capped at 60 cells
   and shrinks to fit the terminal (`renderer.width` minus board chrome), never below 20 cells; longer
   titles end in `…` and are read in full with `v`. The board re-lays out on terminal resize. `AGENT`,
@@ -622,6 +642,8 @@ Required coverage:
   blank detection.
 - git-client: `resolveRepositoryRoot` returns the canonical root from the repo dir, from a nested
   subdirectory, and from inside a linked worktree; returns `undefined` outside a repository.
+- herdr-client: agent presence matches a saved name or pane ID, `getAgentStatus` accepts either
+  target form, and non-zero command errors include Herdr stderr in their message.
 - task-service: create allocates `TASK-001`, `TASK-002` scoped per repository (two repositories can
   both allocate `TASK-001`); empty title rejected; edit persists;
   delete unused task works; delete while an execution is active is rejected; delete after
@@ -633,7 +655,17 @@ Required coverage:
   - duplicate start for an active task is rejected.
   - workspace creation failure: execution persisted `failed` with `error`, task `pending`, and
     the earlier worktree metadata preserved (no silent cleanup).
-  - agent start failure and prompt failure behave the same way.
+  - refresh reconciles a latest failed execution when Herdr confirms its agent is still present,
+    rechecks absence after the cooldown, and does not reconcile an older failure over a newer active
+    execution.
+  - retry checks for an agent in the failed execution's workspace before creating a new execution;
+    it refuses to duplicate a live or unverifiable agent.
+  - Herdr presence/status lookup falls back to the execution pane ID when its agent name is absent.
+  - an agent start failure preserves Herdr stderr and remains failed when no agent exists; if a later
+    manual start is detected, refresh reconciles it and a retry does not launch a duplicate.
+  - agent start retries once only when Herdr confirms no agent was launched, and adopts a present
+    ready agent without launching it again.
+  - prompt failure after a successful agent start preserves the live agent and workspace metadata.
   - `mapAgentStatus` and `taskStatusFromExecution` mappings.
   - `refresh` maps Herdr `working`/`blocked`/`done` to execution status without overwriting task
     lifecycle; On Hold remains On Hold.

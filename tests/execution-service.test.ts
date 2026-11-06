@@ -39,7 +39,7 @@ interface Harness {
   taskService: TaskService
 }
 
-function createHarness(): Harness {
+function createHarness(now: () => Date = fixedNow): Harness {
   const repository = new InMemoryTaskRepository()
   const git = new FakeGitClient()
   const herdr = new FakeHerdrClient()
@@ -54,7 +54,7 @@ function createHarness(): Harness {
     agents,
     config,
     logger: new NullLogger(),
-    now: fixedNow,
+    now,
     createExecutionId: () => {
       counter += 1
       return `exec-${String(counter).padStart(6, "0")}`
@@ -172,6 +172,34 @@ describe("ExecutionService.start", () => {
     const storedTask = h.repository.getTask("/repo", task.id)
     expect(storedTask?.status).toBe("in_progress")
     expect(storedTask?.activeExecutionId).toBe("exec-000001")
+  })
+
+  test("retries agent start once after Herdr confirms no agent was launched", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Shell startup race", description: "" })
+    h.agents.startErrors.push(new Error("pane shell is not ready"))
+    h.herdr.agentPresent = false
+
+    const execution = await h.service.start(task.id)
+
+    expect(execution.status).toBe("running")
+    expect(h.agents.startCalls).toHaveLength(2)
+    expect(h.agents.promptCalls).toHaveLength(1)
+    expect(h.herdr.isAgentPresentCalls).toEqual([execution.agent.name, execution.paneId])
+  })
+
+  test("uses a present ready agent after a non-zero start result and prompts it once", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Ready after error", description: "" })
+    h.agents.startErrors.push(new Error("Herdr reported a startup error"))
+    h.herdr.agentPresent = true
+    h.herdr.agentStatus = "idle"
+
+    const execution = await h.service.start(task.id)
+
+    expect(execution.status).toBe("running")
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.agents.promptCalls).toHaveLength(1)
   })
 
   test("duplicate start for an active task is rejected", async () => {
@@ -307,6 +335,7 @@ describe("ExecutionService.start", () => {
       description: "",
     })
     h.agents.startError = new Error("agent boom")
+    h.herdr.agentPresent = false
 
     const error = await captureError(h.service.start(task.id))
     expect(error).toBeInstanceOf(ExecutionError)
@@ -318,6 +347,24 @@ describe("ExecutionService.start", () => {
     expect(stored?.paneId).toBe("pane-1")
     expect(stored?.worktreePath).toBe("/repo/.herdr/worktrees/task-001-agent-fails-000001")
     expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+    expect(h.agents.startCalls).toHaveLength(2)
+    expect(h.agents.promptCalls).toHaveLength(0)
+  })
+
+  test("does not retry or prompt an agent Herdr reports as blocked during startup", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Blocked startup", description: "" })
+    h.agents.startError = new Error("agent_not_ready")
+    h.herdr.agentPresent = true
+    h.herdr.agentStatus = "blocked"
+
+    await captureError(h.service.start(task.id))
+
+    expect(h.agents.startCalls).toHaveLength(1)
+    expect(h.agents.promptCalls).toHaveLength(0)
+    await h.service.refreshAll()
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("blocked")
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe("exec-000001")
   })
 
   test("prompt failure fails the execution after the agent started", async () => {
@@ -358,6 +405,54 @@ describe("ExecutionService.start", () => {
     expect(h.repository.getTask("/repo", task.id)?.status).toBe("in_progress")
     expect(h.repository.getTask("/repo", task.id)?.activeExecutionId).toBe("exec-000002")
   })
+
+  test("does not retry when the failed execution's agent was started manually", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Manual start", description: "" })
+    const failed = makeExecution({
+      id: "exec-failed-manual-start",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      agent: { kind: "claude", name: "claude-manual-start" },
+    })
+    await h.repository.upsertExecution(failed)
+    h.herdr.agentPresent = true
+    h.herdr.agentStatus = "blocked"
+
+    await expect(h.service.start(task.id)).rejects.toBeInstanceOf(ActiveExecutionError)
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)).toMatchObject({
+      id: failed.id,
+      status: "blocked",
+    })
+    expect(h.repository.getTask("/repo", task.id)).toMatchObject({
+      status: "in_progress",
+      activeExecutionId: failed.id,
+    })
+    expect(h.git.createWorktreeCalls).toHaveLength(0)
+  })
+
+  test("refuses to retry when the previous agent's presence cannot be verified", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Unknown harness", description: "" })
+    const failed = makeExecution({
+      id: "exec-unverified-agent",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      agent: { kind: "claude", name: "claude-unverified-agent" },
+    })
+    await h.repository.upsertExecution(failed)
+    h.herdr.isAgentPresentError = new Error("Herdr is unavailable")
+
+    const error = await captureError(h.service.start(task.id))
+
+    expect(error).toBeInstanceOf(ExecutionError)
+    expect((error as Error).message).toContain("refusing to start a duplicate")
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.id).toBe(failed.id)
+    expect(h.git.createWorktreeCalls).toHaveLength(0)
+  })
 })
 
 describe("status mapping", () => {
@@ -392,6 +487,133 @@ describe("status mapping", () => {
 })
 
 describe("ExecutionService.refresh", () => {
+  test("reconciles a failed latest execution when Herdr still has its agent", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Surviving agent", description: "" })
+    const execution = makeExecution({
+      id: "exec-surviving",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      agent: { kind: "claude", name: "claude-surviving" },
+      completedAt: FIXED_ISO,
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentPresent = true
+    h.herdr.agentStatus = "working"
+
+    await h.service.refreshAll()
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("running")
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.completedAt).toBeUndefined()
+    expect(h.repository.getTask("/repo", task.id)).toMatchObject({
+      status: "in_progress",
+      activeExecutionId: execution.id,
+    })
+    expect(h.agents.promptCalls).toHaveLength(0)
+  })
+
+  test("reconciles a failed execution by pane ID when Herdr has no matching agent name", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Unlabelled agent", description: "" })
+    const execution = makeExecution({
+      id: "exec-unlabelled",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      paneId: "w3M:p1",
+      agent: { kind: "claude", name: "claude-generated-name" },
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentPresenceByTarget = new Set([execution.paneId])
+    h.herdr.agentStatusByTarget = new Map([[execution.paneId, "done"]])
+
+    await h.service.refreshAll()
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("done")
+    expect(h.repository.getTask("/repo", task.id)).toMatchObject({
+      status: "in_progress",
+      activeExecutionId: undefined,
+    })
+    expect(h.herdr.isAgentPresentCalls).toEqual([execution.agent.name, execution.paneId])
+    expect(h.herdr.getAgentStatusCalls).toEqual([execution.paneId])
+  })
+
+  test("keeps a failed execution when Herdr confirms its agent is absent", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Failed run", description: "" })
+    const execution = makeExecution({
+      id: "exec-absent",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      agent: { kind: "claude", name: "claude-absent" },
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentPresent = false
+
+    await h.service.refreshAll()
+    await h.service.refreshAll()
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("failed")
+    expect(h.repository.getTask("/repo", task.id)?.status).toBe("pending")
+    expect(h.herdr.isAgentPresentCalls).toEqual([execution.agent.name, execution.paneId])
+    expect(h.herdr.getAgentStatusCalls).toHaveLength(0)
+  })
+
+  test("rechecks an absent failed execution later to discover a manually started agent", async () => {
+    let currentTime = new Date(FIXED_ISO)
+    const h = createHarness(() => currentTime)
+    const task = await h.taskService.createTask("/repo", { title: "Manual harness", description: "" })
+    const execution = makeExecution({
+      id: "exec-manual-harness",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      paneId: "w3M:p1",
+      agent: { kind: "claude", name: "claude-manual-harness" },
+    })
+    await h.repository.upsertExecution(execution)
+    h.herdr.agentPresent = false
+
+    await h.service.refreshAll()
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("failed")
+
+    h.herdr.agentPresenceByTarget = new Set([execution.paneId])
+    h.herdr.agentStatusByTarget = new Map([[execution.paneId, "working"]])
+    currentTime = new Date(currentTime.getTime() + 30_001)
+
+    await h.service.refreshAll()
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.status).toBe("running")
+    expect(h.repository.getTask("/repo", task.id)).toMatchObject({
+      status: "in_progress",
+      activeExecutionId: execution.id,
+    })
+  })
+
+  test("does not reconcile an older failed execution while a newer execution is active", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Retried task", description: "" })
+    const active = await h.service.start(task.id)
+    const failed = makeExecution({
+      id: "exec-older-failed",
+      repository: "/repo",
+      taskId: task.id,
+      status: "failed",
+      createdAt: "2023-12-31T00:00:00.000Z",
+      agent: { kind: "claude", name: "claude-older" },
+    })
+    await h.repository.upsertExecution(failed)
+    h.herdr.agentStatus = "working"
+
+    await h.service.refreshAll()
+
+    expect(h.repository.getLatestExecutionForTask("/repo", task.id)?.id).toBe(active.id)
+    expect(h.repository.getActiveExecutionForTask("/repo", task.id)?.id).toBe(active.id)
+    expect(h.herdr.getAgentStatusCalls).toEqual([active.agent.name])
+  })
+
   test("marks an unknown execution stopped when Herdr confirms its agent is absent", async () => {
     const h = createHarness()
     const task = await h.taskService.createTask("/repo", { title: "Orphaned run", description: "" })
@@ -493,6 +715,7 @@ describe("ExecutionService.refresh", () => {
     expect(h.herdr.getAgentStatusCalls).toEqual([
       started.agent.name,
       started.agent.name,
+      started.paneId,
       started.agent.name,
       started.agent.name,
       started.agent.name,
@@ -564,7 +787,7 @@ describe("ExecutionService.open", () => {
     expect(h.agents.startCalls).toHaveLength(2)
     expect(h.agents.promptCalls.at(-1)?.prompt).toContain("Continue the existing task execution")
     expect(h.herdr.focusWorkspaceCalls.at(-1)).toBe("ws-reopened")
-    expect(h.herdr.isAgentPresentCalls).toEqual([started.agent.name])
+    expect(h.herdr.isAgentPresentCalls).toEqual([started.agent.name, started.paneId])
   })
 
   test("reopens an On Hold workspace, records its absent agent as stopped, and keeps the task On Hold", async () => {
@@ -707,5 +930,25 @@ describe("ExecutionService.open", () => {
 
     await expect(h.service.open(task.id)).rejects.toBeInstanceOf(ExecutionError)
     expect(h.herdr.focusWorkspaceCalls).toHaveLength(0)
+  })
+})
+
+describe("ExecutionService.cancel", () => {
+  test("interrupts an unlabelled Herdr agent by its pane ID", async () => {
+    const h = createHarness()
+    const task = await h.taskService.createTask("/repo", { title: "Cancel live agent", description: "" })
+    const execution = await h.service.start(task.id)
+    h.herdr.agentPresenceByTarget = new Set([execution.paneId])
+
+    const result = await h.service.cancel(task.id, "/repo", async () => false)
+
+    expect(result.state).toBe("complete")
+    expect(h.herdr.interruptAgentCalls).toEqual([execution.paneId])
+    expect(h.herdr.isAgentPresentCalls).toEqual([
+      execution.agent.name,
+      execution.paneId,
+      execution.paneId,
+    ])
+    expect(h.git.removeWorktreeCalls).toHaveLength(1)
   })
 })
