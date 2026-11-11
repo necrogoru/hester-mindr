@@ -12,6 +12,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path"
 import { DEFAULT_AGENT_KIND, isAgentKind, type AgentKind } from "../../domain/agent.ts"
 import type { ResumableTaskStatus, Task, TaskStatus } from "../../domain/task.ts"
+import type { TaskImage, TaskImageSource } from "../../domain/task-image.ts"
 import type { Project } from "../../domain/project.ts"
 import {
   ACTIVE_EXECUTION_STATUSES,
@@ -84,7 +85,14 @@ function cloneProject(project: Project): Project {
 }
 
 function cloneTask(task: Task): Task {
-  return { ...task }
+  return {
+    ...task,
+    ...(task.images === undefined ? {} : { images: task.images.map(cloneImage) }),
+  }
+}
+
+function cloneImage(image: TaskImage): TaskImage {
+  return { ...image }
 }
 
 function cloneExecution(execution: TaskExecution): TaskExecution {
@@ -114,6 +122,31 @@ function isTask(value: unknown): value is Task {
 
 function resolveHarness(value: unknown): AgentKind {
   return typeof value === "string" && isAgentKind(value) ? value : DEFAULT_AGENT_KIND
+}
+
+const IMAGE_SOURCES: readonly TaskImageSource[] = ["path", "url", "clipboard", "picker"]
+
+function isImageSource(value: unknown): value is TaskImageSource {
+  return typeof value === "string" && (IMAGE_SOURCES as readonly string[]).includes(value)
+}
+
+function isTaskImage(value: unknown): value is TaskImage {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.fileName === "string" &&
+    typeof value.mimeType === "string" &&
+    typeof value.sizeBytes === "number" &&
+    typeof value.path === "string" &&
+    isImageSource(value.source) &&
+    typeof value.addedAt === "string" &&
+    (value.sourceRef === undefined || typeof value.sourceRef === "string")
+  )
+}
+
+function normalizeImages(value: unknown): TaskImage[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter(isTaskImage).map(cloneImage)
 }
 
 function isExecution(value: unknown): value is TaskExecution {
@@ -162,10 +195,12 @@ function parseState(raw: unknown, path: string): PersistedState {
     if (!isTask(task)) {
       throw new CorruptStateError(path, new Error("Invalid task entry."))
     }
+    const images = normalizeImages(task.images)
     return {
       ...task,
       repository: typeof task.repository === "string" ? task.repository : "",
       harness: resolveHarness(task.harness),
+      ...(images === undefined ? {} : { images }),
     }
   })
   const executions = raw.executions.map((execution) => {

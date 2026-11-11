@@ -1,12 +1,18 @@
 import { DEFAULT_AGENT_KIND, isAgentKind, type AgentKind } from "../domain/agent.ts"
 import type { TaskExecution } from "../domain/execution.ts"
 import type { Task } from "../domain/task.ts"
+import type { TaskImage } from "../domain/task-image.ts"
 import type { TaskRepository } from "../infrastructure/persistence/json-task-repository.ts"
 
 export interface TaskInput {
   title: string
   description: string
   harness?: AgentKind
+}
+
+export interface TaskCreateOptions {
+  id?: string
+  images?: TaskImage[]
 }
 
 export class TaskValidationError extends Error {
@@ -55,11 +61,24 @@ export class TaskService {
       .some((execution) => execution.repository === repository && execution.taskId === taskId)
   }
 
-  async createTask(repository: string, input: TaskInput): Promise<Task> {
+  allocateTaskId(repository: string): string {
+    return this.allocateId(repository)
+  }
+
+  async createTask(
+    repository: string,
+    input: TaskInput,
+    options: TaskCreateOptions = {},
+  ): Promise<Task> {
     const { title, description, harness } = validateInput(input)
+    const id = options.id ?? this.allocateId(repository)
+    if (this.repository.getTask(repository, id)) {
+      throw new TaskValidationError(`Task ${id} already exists in ${repository}.`)
+    }
+
     const timestamp = this.now().toISOString()
     const task: Task = {
-      id: this.allocateId(repository),
+      id,
       repository,
       title,
       description,
@@ -68,11 +87,17 @@ export class TaskService {
       createdAt: timestamp,
       updatedAt: timestamp,
     }
+    if (options.images !== undefined) task.images = options.images
     await this.repository.upsertTask(task)
     return task
   }
 
-  async updateTask(repository: string, id: string, input: TaskInput): Promise<Task> {
+  async updateTask(
+    repository: string,
+    id: string,
+    input: TaskInput,
+    images?: TaskImage[],
+  ): Promise<Task> {
     const existing = this.repository.getTask(repository, id)
     if (!existing) throw new TaskNotFoundError(id)
 
@@ -84,6 +109,7 @@ export class TaskService {
       harness: harness ?? existing.harness ?? DEFAULT_AGENT_KIND,
       updatedAt: this.now().toISOString(),
     }
+    if (images !== undefined) updated.images = images
     await this.repository.upsertTask(updated)
     return updated
   }

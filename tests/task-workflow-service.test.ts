@@ -15,6 +15,14 @@ const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const fixedNow = (): Date => new Date(FIXED_ISO)
 const config: AppConfig = { repository: "/repo", baseBranch: "main" }
 
+class FakeImageCleanup {
+  readonly removed: Array<{ repository: string; taskId: string }> = []
+
+  async deleteTaskDir(repository: string, taskId: string): Promise<void> {
+    this.removed.push({ repository, taskId })
+  }
+}
+
 function createHarness(options: { agentStopTimeoutMs?: number } = {}) {
   const repository = new InMemoryTaskRepository()
   const git = new FakeGitClient()
@@ -34,8 +42,9 @@ function createHarness(options: { agentStopTimeoutMs?: number } = {}) {
     createExecutionId: () => "exec-123456",
     agentStopTimeoutMs: options.agentStopTimeoutMs,
   })
-  const workflow = new TaskWorkflowService(taskService, executionService)
-  return { repository, git, herdr, agents, executionService, workflow }
+  const images = new FakeImageCleanup()
+  const workflow = new TaskWorkflowService(taskService, executionService, images)
+  return { repository, git, herdr, agents, executionService, workflow, images }
 }
 
 async function createStartedTask(h: ReturnType<typeof createHarness>, title: string) {
@@ -65,6 +74,40 @@ describe("TaskWorkflowService.create", () => {
       expect(adapter.startCalls).toHaveLength(0)
       expect(adapter.promptCalls).toHaveLength(0)
     }
+  })
+
+  test("forwards a preallocated id and attached images", async () => {
+    const h = createHarness()
+    const image = {
+      id: "image-1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+      path: "/state/attachments/repo/TASK-009/shot.png",
+      source: "clipboard" as const,
+      addedAt: FIXED_ISO,
+    }
+
+    const task = await h.workflow.create(
+      "/repo",
+      { title: "With image", description: "" },
+      { id: "TASK-009", images: [image] },
+    )
+
+    expect(task.id).toBe("TASK-009")
+    expect(task.images).toEqual([image])
+  })
+})
+
+describe("TaskWorkflowService.delete", () => {
+  test("deletes the task and its attachment directory", async () => {
+    const h = createHarness()
+    const task = await h.workflow.create("/repo", { title: "Delete me", description: "" })
+
+    await h.workflow.delete("/repo", task.id)
+
+    expect(h.repository.getTask("/repo", task.id)).toBeUndefined()
+    expect(h.images.removed).toEqual([{ repository: "/repo", taskId: task.id }])
   })
 })
 

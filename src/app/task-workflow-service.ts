@@ -4,7 +4,7 @@ import {
   ExecutionService,
   type CancellationCleanupState,
 } from "./execution-service.ts"
-import { TaskService, type TaskInput } from "./task-service.ts"
+import { TaskService, type TaskCreateOptions, type TaskInput } from "./task-service.ts"
 
 export interface TaskCancellationResult {
   task: Task
@@ -13,14 +13,33 @@ export interface TaskCancellationResult {
   message?: string
 }
 
+export interface TaskImageCleanup {
+  deleteTaskDir(repository: string, taskId: string): Promise<void>
+}
+
 export class TaskWorkflowService {
   constructor(
     private readonly tasks: TaskService,
     private readonly executions: ExecutionService,
+    private readonly images?: TaskImageCleanup,
   ) {}
 
-  async create(repository: string, input: TaskInput): Promise<Task> {
-    return this.tasks.createTask(repository, input)
+  async create(
+    repository: string,
+    input: TaskInput,
+    options?: TaskCreateOptions,
+  ): Promise<Task> {
+    return this.tasks.createTask(repository, input, options)
+  }
+
+  async delete(repository: string, taskId: string): Promise<void> {
+    await this.tasks.deleteTask(repository, taskId)
+    if (this.images === undefined) return
+    try {
+      await this.images.deleteTaskDir(repository, taskId)
+    } catch {
+      // The task is gone; orphaned attachment files are harmless and can be cleaned later.
+    }
   }
 
   async cancel(

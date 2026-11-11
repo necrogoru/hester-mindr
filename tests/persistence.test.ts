@@ -145,6 +145,112 @@ describe("JsonTaskRepository", () => {
     expect(repository.getTask("/repo", "TASK-001")?.harness).toBe("claude")
   })
 
+  test("round-trips task images through disk", async () => {
+    const image = {
+      id: "image-1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+      path: "/state/attachments/repo/TASK-001/shot.png",
+      source: "clipboard" as const,
+      addedAt: "2024-01-01T00:00:00.000Z",
+    }
+    const first = new JsonTaskRepository(stateDir)
+    await first.load()
+    await first.upsertTask(makeTask("TASK-001", { images: [image] }))
+
+    const second = new JsonTaskRepository(stateDir)
+    await second.load()
+
+    expect(second.getTask("/repo", "TASK-001")?.images).toEqual([image])
+  })
+
+  test("leaves tasks without images unchanged", async () => {
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        version: PERSISTENCE_VERSION,
+        projects: [],
+        tasks: [makeTask("TASK-001")],
+        executions: [],
+      }),
+      "utf8",
+    )
+
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+
+    expect(repository.getTask("/repo", "TASK-001")?.images).toBeUndefined()
+  })
+
+  test("drops malformed image entries instead of rejecting the board", async () => {
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        version: PERSISTENCE_VERSION,
+        projects: [],
+        tasks: [
+          {
+            ...makeTask("TASK-001"),
+            images: [
+              {
+                id: "good",
+                fileName: "shot.png",
+                mimeType: "image/png",
+                sizeBytes: 10,
+                path: "/state/shot.png",
+                source: "path",
+                addedAt: "2024-01-01T00:00:00.000Z",
+              },
+              { id: "bad", fileName: 42 },
+            ],
+          },
+        ],
+        executions: [],
+      }),
+      "utf8",
+    )
+
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+
+    expect(repository.getTask("/repo", "TASK-001")?.images).toHaveLength(1)
+    expect(repository.getTask("/repo", "TASK-001")?.images?.[0]?.id).toBe("good")
+  })
+
+  test("returns defensive copies of task images", async () => {
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+    await repository.upsertTask(
+      makeTask("TASK-001", {
+        images: [
+          {
+            id: "image-1",
+            fileName: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 10,
+            path: "/state/shot.png",
+            source: "path",
+            addedAt: "2024-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    )
+
+    const task = repository.getTask("/repo", "TASK-001")
+    task?.images?.push({
+      id: "image-2",
+      fileName: "other.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+      path: "/state/other.png",
+      source: "path",
+      addedAt: "2024-01-01T00:00:00.000Z",
+    })
+
+    expect(repository.getTask("/repo", "TASK-001")?.images).toHaveLength(1)
+  })
+
   test("round-trips a chosen harness through disk", async () => {
     const first = new JsonTaskRepository(stateDir)
     await first.load()

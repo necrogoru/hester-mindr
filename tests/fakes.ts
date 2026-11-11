@@ -44,7 +44,10 @@ export interface BranchExistsCall {
 }
 
 function cloneTask(task: Task): Task {
-  return { ...task }
+  return {
+    ...task,
+    ...(task.images === undefined ? {} : { images: task.images.map((image) => ({ ...image })) }),
+  }
 }
 
 function cloneExecution(execution: TaskExecution): TaskExecution {

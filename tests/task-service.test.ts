@@ -7,6 +7,7 @@ import {
 import type { AgentKind } from "../src/domain/agent.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import { TASK_STATUSES } from "../src/domain/task.ts"
+import type { TaskImage } from "../src/domain/task-image.ts"
 import { InMemoryTaskRepository } from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
@@ -36,6 +37,19 @@ function makeExecution(
     paneId: "pane-1",
     agent: { kind: "opencode", name: "agent-x" },
     createdAt: FIXED_ISO,
+    ...overrides,
+  }
+}
+
+function makeImage(overrides: Partial<TaskImage> = {}): TaskImage {
+  return {
+    id: "image-1",
+    fileName: "shot.png",
+    mimeType: "image/png",
+    sizeBytes: 1024,
+    path: "/state/attachments/repo/TASK-001/shot.png",
+    source: "clipboard",
+    addedAt: FIXED_ISO,
     ...overrides,
   }
 }
@@ -95,6 +109,63 @@ describe("TaskService", () => {
     expect(a2.id).toBe("TASK-002")
     expect(a1.repository).toBe("/repo-a")
     expect(b1.repository).toBe("/repo-b")
+  })
+
+  test("allocateTaskId exposes the next repository-scoped id without persisting it", async () => {
+    const { service } = makeService()
+
+    expect(service.allocateTaskId("/repo")).toBe("TASK-001")
+    expect(service.allocateTaskId("/repo")).toBe("TASK-001")
+
+    await service.createTask("/repo", { title: "First", description: "" })
+    expect(service.allocateTaskId("/repo")).toBe("TASK-002")
+  })
+
+  test("createTask uses a preallocated id and stores attached images", async () => {
+    const { service } = makeService()
+    const images = [makeImage()]
+
+    const task = await service.createTask(
+      "/repo",
+      { title: "With image", description: "see screenshot" },
+      { id: "TASK-007", images },
+    )
+
+    expect(task.id).toBe("TASK-007")
+    expect(task.images).toEqual(images)
+  })
+
+  test("createTask refuses to overwrite an existing task id", async () => {
+    const { service } = makeService()
+    await service.createTask("/repo", { title: "First", description: "" })
+
+    await expect(
+      service.createTask("/repo", { title: "Duplicate", description: "" }, { id: "TASK-001" }),
+    ).rejects.toBeInstanceOf(TaskValidationError)
+  })
+
+  test("updateTask replaces images only when they are provided", async () => {
+    const { service } = makeService()
+    const images = [makeImage()]
+    const task = await service.createTask(
+      "/repo",
+      { title: "Task", description: "" },
+      { images },
+    )
+
+    const withoutImageChange = await service.updateTask("/repo", task.id, {
+      title: "Renamed",
+      description: "",
+    })
+    expect(withoutImageChange.images).toEqual(images)
+
+    const replaced = await service.updateTask(
+      "/repo",
+      task.id,
+      { title: "Renamed", description: "" },
+      [],
+    )
+    expect(replaced.images).toEqual([])
   })
 
   test("createTask trims input and rejects an empty title", async () => {
