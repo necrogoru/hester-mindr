@@ -129,11 +129,53 @@ describe("buildTaskPrompt", () => {
     expect(prompt).toContain("- Do not perform destructive Git operations.")
   })
 
+  test("includes attached images with their stored paths", () => {
+    const task = makeTask({
+      images: [
+        {
+          id: "image-1",
+          fileName: "bug.png",
+          mimeType: "image/png",
+          sizeBytes: 24576,
+          path: "/home/user/hester-mindr/attachments/shop/task-004/bug.png",
+          source: "clipboard",
+          addedAt: "2024-01-01T00:00:00.000Z",
+        },
+      ],
+    })
+
+    const prompt = buildTaskPrompt(task)
+
+    expect(prompt).toContain("Attached images:")
+    expect(prompt).toContain("/home/user/hester-mindr/attachments/shop/task-004/bug.png")
+    expect(prompt).toContain("image/png, 24576 bytes")
+    expect(prompt).toContain("Open them before starting.")
+  })
+
+  test("omits the image section when a task has no images", () => {
+    expect(buildTaskPrompt(makeTask())).not.toContain("Attached images:")
+  })
+
   test("builds a continuation prompt for reopening an In Progress execution", () => {
-    const prompt = buildTaskResumePrompt(makeTask())
+    const task = makeTask({
+      images: [
+        {
+          id: "image-1",
+          fileName: "mockup.jpg",
+          mimeType: "image/jpeg",
+          sizeBytes: 512000,
+          path: "/tmp/mockup.jpg",
+          source: "url",
+          sourceRef: "https://example.com/mockup.jpg",
+          addedAt: "2024-01-01T00:00:00.000Z",
+        },
+      ],
+    })
+    const prompt = buildTaskResumePrompt(task)
     expect(prompt).toContain("Continue the existing task execution")
     expect(prompt).toContain("Inspect the current worktree before making changes")
     expect(prompt).toContain("Fix vehicle timezone")
     expect(prompt).toContain("Availability calculations currently use UTC.")
+    expect(prompt).toContain("/tmp/mockup.jpg")
   })
 })

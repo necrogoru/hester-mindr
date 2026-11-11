@@ -57,6 +57,7 @@ export function buildTaskPrompt(task: Task): string {
     "",
     "Description:",
     task.description,
+    ...buildImageSection(task),
     "",
     "Working rules:",
     "- Work only inside this task's workspace.",
@@ -66,6 +67,18 @@ export function buildTaskPrompt(task: Task): string {
     "- Run relevant validation before finishing.",
     "- Do not perform destructive Git operations.",
   ].join("\n")
+}
+
+function buildImageSection(task: Task): string[] {
+  const images = task.images ?? []
+  if (images.length === 0) return []
+  return [
+    "",
+    "Attached images:",
+    ...images.map((image) => `- ${image.path} (${image.mimeType}, ${image.sizeBytes} bytes)`),
+    "",
+    "Open them before starting.",
+  ]
 }
 
 export function buildTaskResumePrompt(task: Task): string {
@@ -81,6 +94,7 @@ export function buildTaskResumePrompt(task: Task): string {
     "",
     "Description:",
     task.description,
+    ...buildImageSection(task),
     "",
     "Working rules:",
     "- Work only inside this task's workspace.",

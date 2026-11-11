@@ -1,4 +1,5 @@
 import type { AgentKind } from "./agent.ts"
+import type { TaskImage } from "./task-image.ts"
 
 export type TaskStatus = "pending" | "in_progress" | "on_hold" | "cancelled" | "done"
 
@@ -10,6 +11,7 @@ export interface Task {
   title: string
   description: string
   harness?: AgentKind
+  images?: TaskImage[]
   status: TaskStatus
   resumeStatus?: ResumableTaskStatus
 
