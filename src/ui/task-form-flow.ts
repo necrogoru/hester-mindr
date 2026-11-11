@@ -181,6 +181,8 @@ export class TaskFormFlow {
 
   private async deleteImages(repository: string, taskId: string): Promise<void> {
     try {
+      // A concurrent create may have claimed this id; never delete another task's images.
+      if (this.deps.taskService.getTask(repository, taskId) !== undefined) return
       await this.deps.images.deleteTaskDir(repository, taskId)
     } catch {
       // Orphaned attachment files must not block the form flow.

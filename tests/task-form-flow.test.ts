@@ -173,7 +173,7 @@ describe("TaskFormFlow.editTask", () => {
   })
 })
 
-function createNewFlow(options: { formResult?: TaskFormResult }) {
+function createNewFlow(options: { formResult?: TaskFormResult; existingTask?: Task }) {
   const opens: TaskFormOpenOptions[] = []
   const creates: Array<{ repository: string; input: TaskInput; options?: TaskCreateOptions }> = []
   const statuses: string[] = []
@@ -203,6 +203,7 @@ function createNewFlow(options: { formResult?: TaskFormResult }) {
     images,
     taskService: {
       allocateTaskId: () => "TASK-014",
+      getTask: () => options.existingTask,
       updateTask: async () => heldTask(),
     } as unknown as TaskService,
     form: {
@@ -244,5 +245,17 @@ describe("TaskFormFlow new task images", () => {
 
     expect(creates).toHaveLength(0)
     expect(images.removed).toEqual([{ repository: REPOSITORY, taskId: "TASK-014" }])
+  })
+
+  test("does not delete attachment files when another task already owns the id", async () => {
+    const { flow, finished, images } = createNewFlow({
+      formResult: undefined,
+      existingTask: heldTask({ id: "TASK-014" }),
+    })
+
+    flow.beginNewTask("host-action")
+    await finished
+
+    expect(images.removed).toEqual([])
   })
 })
