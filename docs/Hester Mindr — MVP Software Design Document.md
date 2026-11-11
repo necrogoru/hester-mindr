@@ -565,7 +565,7 @@ execution-specific branch, worktree, and workspace rather than reusing the faile
 
 ### Task images
 
-A task may carry up to ten reference images. They are attached from the new-task and edit-task
+A task may carry up to five reference images. They are attached from the new-task and edit-task
 forms through four sources: a typed local path, an http(s) URL, the system file picker, or a
 clipboard image (`ctrl+v`). The form also accepts clipboard text, which becomes a path or URL in
 the image input rather than an attachment.

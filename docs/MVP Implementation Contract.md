@@ -77,7 +77,7 @@ export interface TaskImage {
   addedAt: string
 }
 export const MAX_TASK_IMAGE_BYTES = 10 * 1024 * 1024
-export const MAX_TASK_IMAGES = 10
+export const MAX_TASK_IMAGES = 5
 export function detectImageType(bytes: Uint8Array): DetectedImageType | undefined
 ```
 
@@ -453,7 +453,7 @@ interface TaskImageOperations {
 It depends on four ports: `ImageStore`, `ClipboardImageReader`, `ImageFilePicker`, and
 `ImageDownloader`. The system adapters are `FileImageStore`, `SystemClipboardImageReader`,
 `SystemImageFilePicker`, and `HttpImageDownloader`. The service validates image signatures, the
-10 MB per-image budget, and the 10-image task budget. `TaskWorkflowService.create` forwards
+10 MB per-image budget, and the 5-image task budget. `TaskWorkflowService.create` forwards
 `{ id, images }` to `TaskService`; `TaskWorkflowService.delete` removes the task and then its
 attachment directory (best effort). The form preallocates the task id so images can be written
 before the task exists; cancelling a new task removes that directory, while cancelling an edit
