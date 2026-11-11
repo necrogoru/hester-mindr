@@ -1,11 +1,14 @@
 import type { Task, TaskStatus } from "../domain/task.ts"
 import { basename } from "node:path"
 import type { ExecutionStatus, TaskExecution } from "../domain/execution.ts"
-import type { AgentStatus } from "../domain/agent.ts"
+import { DEFAULT_AGENT_KIND, type AgentStatus } from "../domain/agent.ts"
 import type { TaskRepository } from "../infrastructure/persistence/json-task-repository.ts"
 import type { GitClient } from "../infrastructure/git/git-client.ts"
 import type { HerdrClient } from "../infrastructure/herdr/herdr-client.ts"
-import type { AgentAdapter } from "../infrastructure/agents/agent-adapter.ts"
+import type {
+  AgentAdapter,
+  AgentAdapterResolver,
+} from "../infrastructure/agents/agent-adapter.ts"
 import type { AppConfig } from "../config/config.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import {
@@ -56,7 +59,7 @@ export interface ExecutionServiceDeps {
   repository: TaskRepository
   git: GitClient
   herdr: HerdrClient
-  agents: AgentAdapter
+  agents: AgentAdapterResolver
   config: AppConfig
   logger: Logger
   now?: () => Date
@@ -245,14 +248,15 @@ export class ExecutionService {
       await this.deps.repository.upsertExecution(updated)
 
       if (resumeAgent) {
-        await this.deps.agents.start({
+        const adapter = this.agentFor(execution)
+        await adapter.start({
           name: execution.agent.name,
           kind: execution.agent.kind,
           paneId: workspace.rootPaneId,
           cwd: execution.worktreePath,
         })
         agentStarted = true
-        await this.deps.agents.prompt(execution.agent.name, buildTaskResumePrompt(task))
+        await adapter.prompt(execution.agent.name, buildTaskResumePrompt(task))
         updated = { ...updated, status: "running", completedAt: undefined, error: undefined }
         await this.deps.repository.upsertExecution(updated)
         await this.deps.repository.upsertTask({
@@ -570,6 +574,7 @@ export class ExecutionService {
     const executionId = this.deps.createExecutionId?.() ?? crypto.randomUUID()
     const suffix = shortSuffix(executionId)
     const timestamp = this.nowIso()
+    const agentKind = task.harness ?? DEFAULT_AGENT_KIND
 
     const execution: TaskExecution = {
       id: executionId,
@@ -580,7 +585,7 @@ export class ExecutionService {
       worktreePath: buildWorktreePath(task, suffix),
       workspaceId: "",
       paneId: "",
-      agent: { kind: this.deps.agents.kind, name: buildAgentName(task, suffix) },
+      agent: { kind: agentKind, name: buildAgentName(agentKind, task, suffix) },
       createdAt: timestamp,
     }
 
@@ -637,7 +642,7 @@ export class ExecutionService {
       await this.deps.repository.upsertExecution(execution)
       this.deps.logger.info("agent.started", fields)
 
-      await this.deps.agents.prompt(execution.agent.name, buildTaskPrompt(task))
+      await this.agentFor(execution).prompt(execution.agent.name, buildTaskPrompt(task))
       this.deps.logger.info("agent.prompted", fields)
 
       execution.status = "running"
@@ -727,6 +732,10 @@ export class ExecutionService {
     return undefined
   }
 
+  private agentFor(execution: TaskExecution): AgentAdapter {
+    return this.deps.agents.resolve(execution.agent.kind)
+  }
+
   private async startAgentWithRecovery(execution: TaskExecution): Promise<void> {
     const context = {
       name: execution.agent.name,
@@ -738,7 +747,7 @@ export class ExecutionService {
     let lastError: unknown
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        await this.deps.agents.start(context)
+        await this.agentFor(execution).start(context)
         return
       } catch (error) {
         lastError = error

@@ -7,26 +7,34 @@ import {
   type CliRenderer,
   type KeyEvent,
 } from "@opentui/core"
+import { DEFAULT_AGENT_KIND, type AgentKind } from "../domain/agent.ts"
+import { cycleHarness, harnessLabel } from "./harness.ts"
 
 export interface TaskFormResult {
   title: string
   description: string
+  harness: AgentKind
 }
 
 export interface TaskFormOpenOptions {
   heading: string
   title: string
   description: string
+  harness?: AgentKind
 }
 
-type FormFocus = "title" | "description"
+type FormFocus = "title" | "description" | "harness"
+
+const FOCUS_ORDER: readonly FormFocus[] = ["title", "description", "harness"]
 
 export class TaskFormDialog extends BoxRenderable {
   private readonly titleInput: InputRenderable
   private readonly descriptionInput: TextareaRenderable
+  private readonly harnessText: TextRenderable
   private readonly errorText: TextRenderable
   private resolve: ((value: TaskFormResult | undefined) => void) | undefined
   private focusTarget: FormFocus = "title"
+  private harness: AgentKind = DEFAULT_AGENT_KIND
 
   constructor(renderer: CliRenderer) {
     super(renderer, {
@@ -57,6 +65,10 @@ export class TaskFormDialog extends BoxRenderable {
       flexGrow: 1,
       placeholder: "Describe the work to be done",
     })
+    this.harnessText = new TextRenderable(renderer, {
+      id: "task-form-harness",
+      content: "",
+    })
     this.errorText = new TextRenderable(renderer, {
       id: "task-form-error",
       content: "",
@@ -69,11 +81,13 @@ export class TaskFormDialog extends BoxRenderable {
     this.add(this.titleInput)
     this.add(new TextRenderable(renderer, { id: "task-form-description-label", content: "Description" }))
     this.add(this.descriptionInput)
+    this.add(new TextRenderable(renderer, { id: "task-form-harness-label", content: "Harness" }))
+    this.add(this.harnessText)
     this.add(this.errorText)
     this.add(
       new TextRenderable(renderer, {
         id: "task-form-hint",
-        content: "Tab switch · ctrl+s save · Esc cancel",
+        content: "Tab switch · ←→ harness · ctrl+s save · Esc cancel",
         fg: "#888888",
       }),
     )
@@ -83,6 +97,7 @@ export class TaskFormDialog extends BoxRenderable {
     this.title = options.heading
     this.titleInput.value = options.title
     this.descriptionInput.setText(options.description)
+    this.harness = options.harness ?? DEFAULT_AGENT_KIND
     this.errorText.content = ""
     this.visible = true
     this.setFocus("title")
@@ -97,7 +112,16 @@ export class TaskFormDialog extends BoxRenderable {
       return true
     }
     if (key.name === "tab") {
-      this.setFocus(this.focusTarget === "title" ? "description" : "title")
+      const nextFocus = FOCUS_ORDER[(FOCUS_ORDER.indexOf(this.focusTarget) + 1) % FOCUS_ORDER.length]!
+      this.setFocus(nextFocus)
+      return true
+    }
+    if (key.name === "left" && this.focusTarget === "harness") {
+      this.setHarness(cycleHarness(this.harness, -1))
+      return true
+    }
+    if (key.name === "right" && this.focusTarget === "harness") {
+      this.setHarness(cycleHarness(this.harness, 1))
       return true
     }
     if (key.ctrl && key.name === "s") {
@@ -115,16 +139,29 @@ export class TaskFormDialog extends BoxRenderable {
       this.setFocus("title")
       return
     }
-    this.finish({ title, description })
+    this.finish({ title, description, harness: this.harness })
+  }
+
+  private setHarness(harness: AgentKind): void {
+    this.harness = harness
+    this.renderHarness()
+  }
+
+  private renderHarness(): void {
+    this.harnessText.content = `‹ ${harnessLabel(this.harness)} ›`
+    this.harnessText.fg = this.focusTarget === "harness" ? "#ffffff" : "#888888"
   }
 
   private setFocus(target: FormFocus): void {
     this.focusTarget = target
+    this.titleInput.blur()
+    this.descriptionInput.blur()
     if (target === "title") {
       this.titleInput.focus()
-    } else {
+    } else if (target === "description") {
       this.descriptionInput.focus()
     }
+    this.renderHarness()
   }
 
   private finish(value: TaskFormResult | undefined): void {

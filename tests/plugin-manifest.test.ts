@@ -19,6 +19,13 @@ describe("Herdr plugin actions", () => {
     expect(actions.every((block) => block.includes('contexts = ["global", "workspace", "tab", "pane"]'))).toBe(true)
   })
 
+  test("describes the New Task action as save-only", () => {
+    const newTask = actionBlocks().find((block) => block.includes('id = "new-task"')) ?? ""
+    expect(newTask).toContain(
+      'description = "Create a task as Pending; press s to start the chosen harness"',
+    )
+  })
+
   test("declares separate board and initial-New-Task pane entrypoints", () => {
     expect(manifest).toContain('id = "board"')
     expect(manifest).toContain('id = "new-task"')

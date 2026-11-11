@@ -91,7 +91,7 @@ describe("JsonTaskRepository", () => {
 
   test("round-trips projects, tasks, and executions through disk", async () => {
     const project = makeProject("/repo")
-    const task = makeTask("TASK-001")
+    const task = makeTask("TASK-001", { harness: "opencode" })
     const execution = makeExecution("exec-1", task.id)
 
     const first = new JsonTaskRepository(stateDir)
@@ -107,6 +107,53 @@ describe("JsonTaskRepository", () => {
     expect(second.listExecutions()).toEqual([execution])
     expect(second.getTask("/repo", "TASK-001")).toEqual(task)
     expect(second.getExecution("exec-1")).toEqual(execution)
+  })
+
+  test("normalizes a task without a harness to Claude on load", async () => {
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        version: PERSISTENCE_VERSION,
+        projects: [],
+        tasks: [makeTask("TASK-001")],
+        executions: [],
+      }),
+      "utf8",
+    )
+
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+
+    expect(repository.getTask("/repo", "TASK-001")?.harness).toBe("claude")
+  })
+
+  test("normalizes an invalid task harness to Claude on load", async () => {
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        version: PERSISTENCE_VERSION,
+        projects: [],
+        tasks: [{ ...makeTask("TASK-001"), harness: "gpt" }],
+        executions: [],
+      }),
+      "utf8",
+    )
+
+    const repository = new JsonTaskRepository(stateDir)
+    await repository.load()
+
+    expect(repository.getTask("/repo", "TASK-001")?.harness).toBe("claude")
+  })
+
+  test("round-trips a chosen harness through disk", async () => {
+    const first = new JsonTaskRepository(stateDir)
+    await first.load()
+    await first.upsertTask(makeTask("TASK-001", { harness: "codex" }))
+
+    const second = new JsonTaskRepository(stateDir)
+    await second.load()
+
+    expect(second.getTask("/repo", "TASK-001")?.harness).toBe("codex")
   })
 
   test("concurrent repository instances preserve each other's writes", async () => {

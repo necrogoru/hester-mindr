@@ -15,7 +15,8 @@ import type { TaskStatus } from "../src/domain/task.ts"
 import type { AppConfig } from "../src/config/config.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import {
-  FakeAgentAdapter,
+  createFakeAgentAdapters,
+  type FakeAgentAdapter,
   FakeGitClient,
   FakeHerdrClient,
   InMemoryTaskRepository,
@@ -43,7 +44,7 @@ function createHarness(now: () => Date = fixedNow): Harness {
   const repository = new InMemoryTaskRepository()
   const git = new FakeGitClient()
   const herdr = new FakeHerdrClient()
-  const agents = new FakeAgentAdapter()
+  const agents = createFakeAgentAdapters()
   const config: AppConfig = { ...BASE_CONFIG }
 
   let counter = 0
@@ -51,7 +52,7 @@ function createHarness(now: () => Date = fixedNow): Harness {
     repository,
     git,
     herdr,
-    agents,
+    agents: agents.registry,
     config,
     logger: new NullLogger(),
     now,
@@ -62,7 +63,15 @@ function createHarness(now: () => Date = fixedNow): Harness {
   })
   const taskService = new TaskService(repository, fixedNow)
 
-  return { repository, git, herdr, agents, config, service, taskService }
+  return {
+    repository,
+    git,
+    herdr,
+    agents: agents.byKind.claude,
+    config,
+    service,
+    taskService,
+  }
 }
 
 function makeExecution(overrides: Partial<TaskExecution> = {}): TaskExecution {

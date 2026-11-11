@@ -1,3 +1,5 @@
+import type { AgentKind } from "./agent.ts"
+
 export type TaskStatus = "pending" | "in_progress" | "on_hold" | "cancelled" | "done"
 
 export type ResumableTaskStatus = "pending" | "in_progress"
@@ -7,6 +9,7 @@ export interface Task {
   repository: string
   title: string
   description: string
+  harness?: AgentKind
   status: TaskStatus
   resumeStatus?: ResumableTaskStatus
 

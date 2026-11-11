@@ -4,6 +4,7 @@ import {
   TaskService,
   TaskValidationError,
 } from "../src/app/task-service.ts"
+import type { AgentKind } from "../src/domain/agent.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import { TASK_STATUSES } from "../src/domain/task.ts"
 import { InMemoryTaskRepository } from "./fakes.ts"
@@ -126,6 +127,68 @@ describe("TaskService", () => {
     await expect(
       service.updateTask("/repo", "TASK-999", { title: "x", description: "" }),
     ).rejects.toBeInstanceOf(TaskNotFoundError)
+  })
+
+  test("createTask defaults the harness to Claude", async () => {
+    const { service } = makeService()
+
+    const task = await service.createTask("/repo", { title: "Default", description: "" })
+
+    expect(task.harness).toBe("claude")
+  })
+
+  test("updateTask keeps the stored harness when omitted", async () => {
+    const { repository, service } = makeService()
+    const task = await service.createTask("/repo", {
+      title: "Codex",
+      description: "",
+      harness: "codex",
+    })
+
+    const updated = await service.updateTask("/repo", task.id, {
+      title: "Keep",
+      description: "",
+    })
+
+    expect(updated.harness).toBe("codex")
+    expect(repository.getTask("/repo", task.id)?.harness).toBe("codex")
+  })
+
+  test("createTask stores a chosen harness and updateTask replaces it", async () => {
+    const { repository, service } = makeService()
+    const task = await service.createTask("/repo", {
+      title: "Kimi",
+      description: "",
+      harness: "kimi",
+    })
+    expect(task.harness).toBe("kimi")
+
+    const updated = await service.updateTask("/repo", task.id, {
+      title: "Kimi",
+      description: "",
+      harness: "opencode",
+    })
+
+    expect(updated.harness).toBe("opencode")
+    expect(repository.getTask("/repo", task.id)?.harness).toBe("opencode")
+  })
+
+  test("createTask and updateTask reject an unknown harness", async () => {
+    const { service } = makeService()
+    const unknown = "gemini" as unknown as AgentKind
+
+    await expect(
+      service.createTask("/repo", { title: "Unknown", description: "", harness: unknown }),
+    ).rejects.toBeInstanceOf(TaskValidationError)
+
+    const task = await service.createTask("/repo", { title: "Known", description: "" })
+    await expect(
+      service.updateTask("/repo", task.id, {
+        title: "Known",
+        description: "",
+        harness: unknown,
+      }),
+    ).rejects.toBeInstanceOf(TaskValidationError)
   })
 
   test("deleteTask removes a task that never started", async () => {

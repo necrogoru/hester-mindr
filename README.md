@@ -2,10 +2,10 @@
 
 A Herdr plugin: a global, keyboard-first terminal dashboard for tasks across local Git projects.
 
-Every task execution runs in its own Git worktree and Herdr workspace, with Claude Code in a
-`harness` tab and a plain terminal in a `term` tab. New Task saves the task and starts the execution
-in one flow. The dashboard groups tasks by repository and shows task lifecycle separately from the
-agent's live state.
+Every task execution runs in its own Git worktree and Herdr workspace, with the chosen harness in a
+`harness` tab and a plain terminal in a `term` tab. New Task only saves the task as Pending; press
+`s` to create its worktree and start the harness. The dashboard groups tasks by repository and shows
+task lifecycle separately from the agent's live state.
 
 See `docs/Hester Mindr — MVP PRD.md` for the product requirements and
 `docs/Hester Mindr — MVP Software Design Document.md` for the architecture.
@@ -15,7 +15,7 @@ See `docs/Hester Mindr — MVP PRD.md` for the product requirements and
 - [Bun](https://bun.sh) 1.3+
 - [Herdr](https://herdr.dev) 0.8.0+
 - Git
-- Claude Code, supported through Herdr's `claude` agent kind
+- Claude Code (the default), Codex, Kimi Code, or OpenCode, through Herdr's agent kinds
 - A [Nerd Font](https://www.nerdfonts.com/) in the terminal, for the agent status glyphs
 
 ## Install as a Herdr plugin
@@ -114,7 +114,7 @@ Enter    open task/workspace, recreating a closed workspace when its worktree re
 v        view full task content
 n        new task (choose project)
 e        edit task
-a        start/retry a pending task or In Progress task with no active execution
+s        start/retry a pending task or In Progress task with no active execution
 h        place on hold / release hold (does not stop the agent)
 c        cancel (stops agent and safely removes task worktree)
 d        delete task (not while active, with confirmation; any worktree and branch are kept)
@@ -161,7 +161,7 @@ while the task remains On Hold. Cancelling stops the agent and closes its task w
 worktree cleanup; dirty worktrees require explicit confirmation, and the branch is retained.
 
 Enter focuses an existing workspace. If it has been closed, Hester Mindr recreates `harness` and
-`term` tabs only when the original worktree is still registered and present. Claude receives a
+`term` tabs only when the original worktree is still registered and present. The harness receives a
 continuation prompt only for In Progress tasks; no agent starts for Pending, On Hold, Done, or
 Cancelled tasks. A missing worktree is never recreated automatically.
 
@@ -173,7 +173,7 @@ OpenTUI UI  ->  Application services  ->  Adapters (Git / Herdr / Agent)  ->  JS
 
 - `src/domain` — project, task, execution, and agent types.
 - `src/app` — project/task/workflow/execution services and prompt/context resolution.
-- `src/infrastructure` — Git CLI, Herdr CLI, Claude adapter, JSON repository, logger.
+- `src/infrastructure` — Git CLI, Herdr CLI, agent adapters, JSON repository, logger.
 - `src/ui` — OpenTUI project dashboard, forms, details, and confirmation dialogs.
 
 The UI never runs Git or Herdr directly. All external commands use argument arrays, never

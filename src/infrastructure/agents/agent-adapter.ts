@@ -7,3 +7,7 @@ export interface AgentAdapter {
 
   prompt(agentName: string, prompt: string): Promise<void>
 }
+
+export interface AgentAdapterResolver {
+  resolve(kind: AgentKind): AgentAdapter
+}

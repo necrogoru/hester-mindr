@@ -9,7 +9,12 @@ import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { Board } from "../src/ui/board.ts"
 import type { TaskExecution } from "../src/domain/execution.ts"
 import { WORKING_STATUS_FRAMES } from "../src/ui/execution-status.ts"
-import { FakeAgentAdapter, FakeGitClient, FakeHerdrClient, InMemoryTaskRepository } from "./fakes.ts"
+import {
+  createFakeAgentAdapters,
+  FakeGitClient,
+  FakeHerdrClient,
+  InMemoryTaskRepository,
+} from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const LONG_TITLE = "Is it possible to add colors and improve the UI of the plugin dashboard?"
@@ -42,7 +47,7 @@ async function seededServices() {
     repository,
     git,
     herdr: new FakeHerdrClient(),
-    agents: new FakeAgentAdapter(),
+    agents: createFakeAgentAdapters().registry,
     config,
     logger,
   })
@@ -51,7 +56,7 @@ async function seededServices() {
     taskService,
     projectService,
     executionService,
-    taskWorkflowService: new TaskWorkflowService(projectService, taskService, executionService),
+    taskWorkflowService: new TaskWorkflowService(taskService, executionService),
     diffStatService: new DiffStatService({ repository, git, config, logger }),
     clipboard: { copy: async () => false },
     logger,
@@ -114,6 +119,8 @@ describe("board layout", () => {
     const footer = [lines[row("↑↓ Navigate")], lines[row("↑↓ Navigate") + 1]].join(" ")
     expect(footer).toContain("gg Top")
     expect(footer).toContain("G Bottom")
+    expect(footer).toContain("s Start")
+    expect(footer).not.toContain("a Start")
     expect(footer).toContain("D Done")
     expect(footer).toContain("q Quit")
   })

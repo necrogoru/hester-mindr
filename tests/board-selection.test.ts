@@ -7,14 +7,22 @@ import { TaskWorkflowService } from "../src/app/task-workflow-service.ts"
 import { DiffStatService } from "../src/app/diff-stat-service.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { Board } from "../src/ui/board.ts"
-import { FakeAgentAdapter, FakeGitClient, FakeHerdrClient, InMemoryTaskRepository } from "./fakes.ts"
+import type { AgentKind } from "../src/domain/agent.ts"
+import {
+  createFakeAgentAdapters,
+  FakeGitClient,
+  FakeHerdrClient,
+  InMemoryTaskRepository,
+} from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const REPOSITORY = "/repos/shop"
 
-async function seededServices(taskCount: number) {
+async function seededServices(taskCount: number, harness?: AgentKind) {
   const repository = new InMemoryTaskRepository()
   const git = new FakeGitClient()
+  const herdr = new FakeHerdrClient()
+  const agents = createFakeAgentAdapters()
   const config = { repository: REPOSITORY, baseBranch: "main" }
   const logger = new NullLogger()
   await repository.upsertProject({
@@ -29,6 +37,7 @@ async function seededServices(taskCount: number) {
       repository: REPOSITORY,
       title: `Task ${index}`,
       description: "",
+      harness,
       status: "pending",
       createdAt: FIXED_ISO,
       updatedAt: FIXED_ISO,
@@ -39,18 +48,20 @@ async function seededServices(taskCount: number) {
   const executionService = new ExecutionService({
     repository,
     git,
-    herdr: new FakeHerdrClient(),
-    agents: new FakeAgentAdapter(),
+    herdr,
+    agents: agents.registry,
     config,
     logger,
   })
   return {
     repository,
     git,
+    herdr,
+    agents,
     taskService,
     projectService,
     executionService,
-    taskWorkflowService: new TaskWorkflowService(projectService, taskService, executionService),
+    taskWorkflowService: new TaskWorkflowService(taskService, executionService),
     diffStatService: new DiffStatService({ repository, git, config, logger }),
     clipboard: { copy: async () => false },
     logger,
@@ -92,7 +103,7 @@ async function twoProjectServices() {
     repository,
     git,
     herdr: new FakeHerdrClient(),
-    agents: new FakeAgentAdapter(),
+    agents: createFakeAgentAdapters().registry,
     config,
     logger,
   })
@@ -101,7 +112,7 @@ async function twoProjectServices() {
     taskService,
     projectService,
     executionService,
-    taskWorkflowService: new TaskWorkflowService(projectService, taskService, executionService),
+    taskWorkflowService: new TaskWorkflowService(taskService, executionService),
     diffStatService: new DiffStatService({ repository, git, config, logger }),
     clipboard: { copy: async () => false },
     logger,
@@ -307,6 +318,34 @@ describe("board selection", () => {
 
     const frame = setup.captureCharFrame()
     expect(frame).toContain("Fresh task")
+    expect(frame).toContain("Created TASK-003 with Claude. Press s to start it.")
     expect(selectedTaskId(frame)).toBe("TASK-003")
+    expect(services.git.createWorktreeCalls).toHaveLength(0)
+  })
+
+  test("starts the selected task only with s, using the harness recorded on it", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const services = await seededServices(2, "codex")
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+
+    await setup.mockInput.pressKey("a")
+    await setup.flush()
+    expect(services.git.createWorktreeCalls).toHaveLength(0)
+    expect(services.herdr.createWorkspaceCalls).toHaveLength(0)
+    expect(services.agents.byKind.codex.startCalls).toHaveLength(0)
+
+    await setup.mockInput.pressKey("s")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Started TASK-001."))
+    await setup.flush()
+
+    expect(services.git.createWorktreeCalls).toHaveLength(1)
+    expect(services.agents.byKind.codex.startCalls).toHaveLength(1)
+    expect(services.agents.byKind.claude.startCalls).toHaveLength(0)
   })
 })

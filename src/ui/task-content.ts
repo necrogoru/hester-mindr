@@ -1,8 +1,10 @@
 import type { TaskExecution } from "../domain/execution.ts"
 import type { Task } from "../domain/task.ts"
 import type { BranchDiffStat } from "../domain/diff-stat.ts"
+import { DEFAULT_AGENT_KIND } from "../domain/agent.ts"
 import { buildTaskPrompt } from "../app/prompt-builder.ts"
 import { formatDiffDetails } from "./diff-stat-format.ts"
+import { harnessLabel } from "./harness.ts"
 
 export interface CopyOption {
   key: string
@@ -20,6 +22,7 @@ export function formatTaskDetails(
     `Repository: ${task.repository}`,
     `Title: ${task.title}`,
     `Status: ${task.status}`,
+    `Harness: ${harnessLabel(task.harness ?? DEFAULT_AGENT_KIND)}`,
     `Created: ${task.createdAt}`,
     `Updated: ${task.updatedAt}`,
     task.completedAt !== undefined ? `Completed: ${task.completedAt}` : undefined,

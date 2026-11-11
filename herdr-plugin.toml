@@ -31,6 +31,6 @@ command = ["bun", "run", "src/actions/open-pane.ts", "board"]
 [[actions]]
 id = "new-task"
 title = "New Hester Mindr Task"
-description = "Create and start a task in the invoking repository or choose a project"
+description = "Create a task as Pending; press s to start the chosen harness"
 contexts = ["global", "workspace", "tab", "pane"]
 command = ["bun", "run", "src/actions/open-pane.ts", "new-task"]

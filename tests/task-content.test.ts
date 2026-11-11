@@ -43,6 +43,13 @@ describe("task content", () => {
     expect(details).toContain("Workspace closed: no")
   })
 
+  test("shows the harness, defaulting to Claude when the task has none", () => {
+    expect(formatTaskDetails(task, execution)).toContain("Harness: Claude")
+    expect(formatTaskDetails({ ...task, harness: "codex" }, execution)).toContain(
+      "Harness: Codex",
+    )
+  })
+
   test("shows the diff against the base branch when known", () => {
     const details = formatTaskDetails(task, execution, {
       files: 5,

@@ -16,9 +16,9 @@ This ensures that agents never share a working directory and can work independen
 
 Allow a developer to go from:
 
-**Task → isolated workspace → running Claude Code agent**
+**Task → isolated workspace → running chosen harness**
 
-with a single action from a terminal UI.
+with a single keypress from a terminal UI.
 
 The MVP should make it easy to answer:
 
@@ -62,7 +62,9 @@ A task can eventually have multiple executions, although the MVP only needs one 
 
 The AI coding agent performing the execution.
 
-The MVP launches **Claude Code** for new task executions. Agent behavior remains behind an adapter so other Herdr-supported kinds can be supported later.
+The MVP launches the harness chosen for the task: **Claude Code** (the default), Codex, Kimi Code, or
+OpenCode. Agent behavior remains behind an adapter so every Herdr-supported kind shares one execution
+path.
 
 ### Workspace
 
@@ -137,10 +139,11 @@ and workspace identifier when available.
 
 ### Save and Start Task
 
-Saving a new task for a selected project automatically starts its first execution. Pending tasks and
-In Progress tasks with no active execution can also be started or retried from the dashboard.
+Saving a new task stores it as Pending and makes no Git, Herdr, or agent call. Pressing `s` starts the
+selected task. Pending tasks and In Progress tasks with no active execution can also be started or
+retried from the dashboard.
 
-The system automatically:
+Starting a task automatically:
 
 1. validates the selected project repository and its base branch
 2. creates a dedicated Git branch
@@ -148,8 +151,8 @@ The system automatically:
 4. creates a new Herdr workspace using the worktree as `cwd`
 5. obtains the workspace/root pane
 6. renames the initial tab `harness` and creates a `term` tab at the worktree
-7. starts Claude Code in the harness pane
-8. sends the task instructions to Claude Code
+7. starts the task's chosen harness in the harness pane
+8. sends the task instructions to that harness
 9. stores the execution metadata
 10. focuses the task workspace and updates the UI
 
@@ -172,11 +175,11 @@ Agent states do not automatically mark a task Done, On Hold, or Cancelled.
 ### Open Workspace
 
 Pressing Enter focuses an existing task workspace. If the workspace was closed, Hester Mindr
-recreates its tabs from the existing registered worktree. It resumes Claude with continuation
-instructions only for In Progress tasks; it does not start an agent for Pending, On Hold, Done, or
-Cancelled tasks. If an On Hold task's agent is confirmed absent, its execution is recorded as
-Stopped while the task remains On Hold. A missing or unregistered worktree is never recreated
-automatically.
+recreates its tabs from the existing registered worktree. It resumes the harness recorded on the
+execution with continuation instructions only for In Progress tasks; it does not start an agent for
+Pending, On Hold, Done, or Cancelled tasks. If an On Hold task's agent is confirmed absent, its
+execution is recorded as Stopped while the task remains On Hold. A missing or unregistered worktree
+is never recreated automatically.
 
 ### Persistence
 
@@ -302,7 +305,6 @@ The MVP does not include:
 - subtasks
 - scheduling
 - cost/token tracking
-- agent selection
 - multiple simultaneous agents per task
 - web UI
 - cloud persistence
@@ -312,9 +314,9 @@ The MVP does not include:
 The MVP is successful when a developer can:
 
 1. open the global Hester Mindr dashboard from Herdr
-2. create a task for a selected project
-3. automatically receive a new Git worktree and Herdr workspace
-4. have Claude Code start in the `harness` tab and receive the task
+2. create a task for a selected project and see it saved as Pending
+3. press `s` to start it and receive a new Git worktree and Herdr workspace
+4. have the chosen harness start in the `harness` tab and receive the task
 5. use the `term` tab as a plain terminal at the same worktree
 6. see task lifecycle and agent status separately
 7. view tasks grouped across all registered projects

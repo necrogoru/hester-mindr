@@ -18,18 +18,17 @@ import type { DiffStatService } from "../app/diff-stat-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import { TaskListView, type ProjectTaskGroup, type RefreshSelection, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
+import { TaskFormFlow } from "./task-form-flow.ts"
 import { TaskDetailsDialog } from "./task-details.ts"
 import { ProjectPickerDialog } from "./project-picker.ts"
 import { TaskSearchDialog, type SearchCandidate } from "./task-search.ts"
 import { TaskFilterDialog } from "./task-filter-dialog.ts"
 import { isEmptyFilter, isTaskVisible, type TaskFilter } from "./task-filter.ts"
 import { movementForKey, taskActionForKey, type BoardMove } from "./board-keymap.ts"
-import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
 import { ConfirmationDialog } from "./confirmation-dialog.ts"
 import { BOARD_KEY_HINTS, styledKeyHints } from "./key-hints.ts"
 import { isExecutionStatusAnimated } from "./execution-status.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
-import type { Project } from "../domain/project.ts"
 
 export interface BoardOptions {
   renderer: CliRenderer
@@ -60,7 +59,7 @@ const HELP_TEXT = [
   "v        view full task content",
   "n        new task",
   "e        edit task",
-  "a        start task",
+  "s        start task",
   "h        hold / release task",
   "c        cancel task and clean its execution",
   "d        delete task",
@@ -87,14 +86,12 @@ function errorMessage(error: unknown): string {
 export class Board extends BoxRenderable {
   private readonly renderer: CliRenderer
   private readonly taskService: TaskService
-  private readonly projectService: ProjectService
   private readonly taskWorkflowService: TaskWorkflowService
   private readonly executionService: ExecutionService
   private readonly diffStatService: DiffStatService
   private readonly clipboard: ClipboardClient
   private readonly logger: Logger
   private readonly onQuit: () => void
-  private readonly repositoryContext: string | undefined
   private readonly view: TaskListView
   private readonly header: TextRenderable
   private readonly columnHeader: TextRenderable
@@ -102,6 +99,7 @@ export class Board extends BoxRenderable {
   private readonly status: TextRenderable
   private readonly footer: TextRenderable
   private readonly form: TaskFormDialog
+  private readonly formFlow: TaskFormFlow
   private readonly projectPicker: ProjectPickerDialog
   private readonly search: TaskSearchDialog
   private readonly filters: TaskFilterDialog
@@ -133,14 +131,12 @@ export class Board extends BoxRenderable {
 
     this.renderer = options.renderer
     this.taskService = options.taskService
-    this.projectService = options.projectService
     this.taskWorkflowService = options.taskWorkflowService
     this.executionService = options.executionService
     this.diffStatService = options.diffStatService
     this.clipboard = options.clipboard
     this.logger = options.logger
     this.onQuit = options.onQuit
-    this.repositoryContext = options.repositoryContext
     this.view = new TaskListView(
       options.taskService,
       options.projectService,
@@ -204,6 +200,24 @@ export class Board extends BoxRenderable {
 
     this.form = new TaskFormDialog(this.renderer)
     this.projectPicker = new ProjectPickerDialog(this.renderer)
+    this.formFlow = new TaskFormFlow({
+      projectService: options.projectService,
+      taskService: options.taskService,
+      taskWorkflowService: options.taskWorkflowService,
+      form: this.form,
+      projectPicker: this.projectPicker,
+      repositoryContext: options.repositoryContext,
+      setModal: (modal) => {
+        this.modal = modal
+      },
+      setStatus: (message) => this.setStatus(message),
+      refresh: (selection) => {
+        this.refresh(undefined, selection)
+      },
+      isVisible: (task) => isTaskVisible(this.view.getFilter(), task),
+      hasActiveExecution: (task) =>
+        this.executionService.getActiveExecution(task.id, task.repository) !== undefined,
+    })
     this.search = new TaskSearchDialog(this.renderer)
     this.filters = new TaskFilterDialog(this.renderer)
     this.details = new TaskDetailsDialog(this.renderer, this.clipboard)
@@ -266,7 +280,7 @@ export class Board extends BoxRenderable {
   }
 
   openNewTask(): void {
-    this.beginNewTask("host-action")
+    this.formFlow.beginNewTask("host-action")
   }
 
   refresh(availability?: ReadonlyMap<string, boolean>, selection?: RefreshSelection): boolean {
@@ -493,12 +507,12 @@ export class Board extends BoxRenderable {
           this.openFilters()
           break
         case "n":
-          this.beginNewTask("dashboard")
+          this.formFlow.beginNewTask("dashboard")
           break
         case "e":
           this.editSelected()
           break
-        case "a":
+        case "s":
           this.startSelected()
           break
         case "h":
@@ -546,102 +560,9 @@ export class Board extends BoxRenderable {
     }
   }
 
-  private beginNewTask(source: NewTaskSource): void {
-    const repositoryContext = repositoryContextForNewTask(source, this.repositoryContext)
-    if (repositoryContext !== undefined) {
-      void this.openNewTaskForm(repositoryContext)
-      return
-    }
-
-    this.chooseProject()
-  }
-
-  private chooseProject(): void {
-    this.setStatus("Loading projects...")
-    void this.projectService
-      .getProjectAvailability()
-      .then((availability) => {
-        this.modal = "project-picker"
-        return this.projectPicker.open(this.projectService.listProjects(), availability)
-      })
-      .then((repository) => {
-        this.modal = null
-        if (repository === undefined) {
-          this.refresh()
-          return
-        }
-        return this.openNewTaskForm(repository)
-      })
-      .catch((error: unknown) => {
-        this.modal = null
-        this.setStatus(errorMessage(error))
-        this.refresh()
-      })
-  }
-
-  private async openNewTaskForm(repositoryPath: string): Promise<void> {
-    let project: Project
-    try {
-      project = await this.projectService.resolveProject(repositoryPath)
-    } catch (error) {
-      this.setStatus(errorMessage(error))
-      this.refresh()
-      return
-    }
-
-    this.modal = "form"
-    void this.form
-      .open({ heading: `New Task · ${project.name}`, title: "", description: "" })
-      .then(async (result) => {
-        this.modal = null
-        if (!result) {
-          this.refresh()
-          return
-        }
-        let selection: RefreshSelection | undefined
-        try {
-          const outcome = await this.taskWorkflowService.createAndStart(project.repository, result)
-          const message = outcome.error
-            ? `Created ${outcome.task.id}; start failed: ${outcome.error}`
-            : `Started ${outcome.task.id}.`
-          this.setStatus(
-            isTaskVisible(this.view.getFilter(), outcome.task)
-              ? message
-              : `${message} Hidden by the active filters.`,
-          )
-          // Focus the task that was just created instead of leaving the cursor on the old task.
-          selection = { task: { repository: outcome.task.repository, id: outcome.task.id } }
-        } catch (error) {
-          this.setStatus(errorMessage(error))
-        }
-        this.refresh(undefined, selection)
-      })
-  }
-
   private editSelected(): void {
     const row = this.view.getSelectedRow()
-    if (!row) return
-    if (row.task.status === "in_progress" || row.task.status === "on_hold") {
-      this.setStatus(`Cannot edit ${row.task.id} while it is ${row.task.status}.`)
-      return
-    }
-    this.modal = "form"
-    void this.form
-      .open({ heading: `Edit ${row.task.id}`, title: row.task.title, description: row.task.description })
-      .then(async (result) => {
-        this.modal = null
-        if (!result) {
-          this.refresh()
-          return
-        }
-        try {
-          await this.taskService.updateTask(row.task.repository, row.task.id, result)
-          this.setStatus(`Updated ${row.task.id}.`)
-        } catch (error) {
-          this.setStatus(errorMessage(error))
-        }
-        this.refresh()
-      })
+    if (row) this.formFlow.editTask(row.task)
   }
 
   private startSelected(): void {

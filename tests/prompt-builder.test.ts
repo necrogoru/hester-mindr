@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { AGENT_KINDS } from "../src/domain/agent.ts"
 import type { Task } from "../src/domain/task.ts"
 import {
   buildAgentName,
@@ -33,8 +34,8 @@ describe("slugify", () => {
   })
 
   test("normalizes unicode", () => {
-    expect(slugify("Fix café straightaway")).toBe("fix-cafe-straightaway")
-    expect(slugify("Café")).toBe("cafe")
+    expect(slugify("Call André before the release")).toBe("call-andre-before-the-release")
+    expect(slugify("André")).toBe("andre")
   })
 
   test("falls back to task for empty or non-alphanumeric input", () => {
@@ -62,12 +63,12 @@ describe("branch and worktree names", () => {
   })
 
   test("builds sanitized worktree paths under the repository .herdr directory", () => {
-    const task = makeTask({ id: "TASK-007", title: "Fix café: paths/& worktrees!" })
+    const task = makeTask({ id: "TASK-007", title: "Fix André: paths/& worktrees!" })
     expect(buildWorktreePath(task)).toBe(
-      "/repo/.herdr/worktrees/task-007-fix-cafe-paths-worktrees",
+      "/repo/.herdr/worktrees/task-007-fix-andre-paths-worktrees",
     )
     expect(buildWorktreePath(task, "000123")).toBe(
-      "/repo/.herdr/worktrees/task-007-fix-cafe-paths-worktrees-000123",
+      "/repo/.herdr/worktrees/task-007-fix-andre-paths-worktrees-000123",
     )
   })
 
@@ -88,24 +89,32 @@ describe("branch and worktree names", () => {
 describe("buildAgentName", () => {
   test("matches the Herdr agent name pattern", () => {
     const task = makeTask()
-    for (const suffix of ["000001", "ABC-123!!!", "", "deadbeef"]) {
-      expect(buildAgentName(task, suffix)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+    for (const kind of AGENT_KINDS) {
+      for (const suffix of ["000001", "ABC-123!!!", "", "deadbeef"]) {
+        expect(buildAgentName(kind, task, suffix)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+      }
     }
   })
 
-  test("includes the project, task, and attempt in the agent name", () => {
-    expect(buildAgentName(makeTask({ repository: "/projects/shop" }), "000001")).toBe(
-      "claude-shop-task-004-fix-000001",
-    )
+  test("prefixes the agent name with the harness kind", () => {
+    const task = makeTask({ repository: "/projects/shop" })
+    expect(buildAgentName("claude", task, "1")).toBe("claude-shop-task-004-fix-1")
+    expect(buildAgentName("codex", task, "1")).toBe("codex-shop-task-004-fix-1")
+    expect(buildAgentName("kimi", task, "1")).toBe("kimi-shop-task-004-fix-1")
+    expect(buildAgentName("opencode", task, "1")).toBe("opencode-shop-task-004-fix-1")
   })
 
-  test("truncates names to 32 characters", () => {
-    const name = buildAgentName(
-      makeTask({ id: "TASK-1234567890123456789012345" }),
-      "suffix123",
-    )
-    expect(name.length).toBeLessThanOrEqual(32)
-    expect(name).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+  test("truncates names to 32 characters after the kind prefix", () => {
+    for (const kind of AGENT_KINDS) {
+      const name = buildAgentName(
+        kind,
+        makeTask({ id: "TASK-1234567890123456789012345" }),
+        "suffix123",
+      )
+      expect(name.length).toBeLessThanOrEqual(32)
+      expect(name.startsWith(`${kind}-`)).toBe(true)
+      expect(name).toMatch(/^[a-z][a-z0-9_-]{0,31}$/)
+    }
   })
 })
 

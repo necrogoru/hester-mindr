@@ -7,7 +7,12 @@ import { TaskWorkflowService } from "../src/app/task-workflow-service.ts"
 import { DiffStatService } from "../src/app/diff-stat-service.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import { Board } from "../src/ui/board.ts"
-import { FakeAgentAdapter, FakeGitClient, FakeHerdrClient, InMemoryTaskRepository } from "./fakes.ts"
+import {
+  createFakeAgentAdapters,
+  FakeGitClient,
+  FakeHerdrClient,
+  InMemoryTaskRepository,
+} from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const REPOSITORY = "/repos/shop"
@@ -40,7 +45,7 @@ async function seededServices(taskCount: number) {
     repository,
     git,
     herdr: new FakeHerdrClient(),
-    agents: new FakeAgentAdapter(),
+    agents: createFakeAgentAdapters().registry,
     config,
     logger,
   })
@@ -50,7 +55,7 @@ async function seededServices(taskCount: number) {
     taskService,
     projectService,
     executionService,
-    taskWorkflowService: new TaskWorkflowService(projectService, taskService, executionService),
+    taskWorkflowService: new TaskWorkflowService(taskService, executionService),
     diffStatService: new DiffStatService({ repository, git, config, logger }),
     clipboard: { copy: async () => false },
     logger,

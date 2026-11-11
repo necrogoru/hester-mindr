@@ -1,4 +1,9 @@
-import type { AgentKind, AgentStartContext, AgentStatus } from "../src/domain/agent.ts"
+import {
+  DEFAULT_AGENT_KIND,
+  type AgentKind,
+  type AgentStartContext,
+  type AgentStatus,
+} from "../src/domain/agent.ts"
 import type { Task } from "../src/domain/task.ts"
 import type { Project } from "../src/domain/project.ts"
 import type { DiffStat } from "../src/domain/diff-stat.ts"
@@ -12,6 +17,7 @@ import {
   type TaskRepository,
 } from "../src/infrastructure/persistence/json-task-repository.ts"
 import type { AgentAdapter } from "../src/infrastructure/agents/agent-adapter.ts"
+import { AgentAdapterRegistry } from "../src/infrastructure/agents/agent-adapter-registry.ts"
 import type {
   CreateWorktreeInput,
   GitClient,
@@ -398,7 +404,7 @@ export class FakeHerdrClient implements HerdrClient {
 }
 
 export class FakeAgentAdapter implements AgentAdapter {
-  readonly kind: AgentKind = "claude"
+  constructor(readonly kind: AgentKind = DEFAULT_AGENT_KIND) {}
   startError?: Error
   readonly startErrors: Error[] = []
   promptError?: Error
@@ -423,4 +429,19 @@ export class FakeAgentAdapter implements AgentAdapter {
       throw this.promptError
     }
   }
+}
+
+export interface FakeAgentAdapters {
+  registry: AgentAdapterRegistry
+  byKind: Record<AgentKind, FakeAgentAdapter>
+}
+
+export function createFakeAgentAdapters(): FakeAgentAdapters {
+  const byKind: Record<AgentKind, FakeAgentAdapter> = {
+    claude: new FakeAgentAdapter("claude"),
+    codex: new FakeAgentAdapter("codex"),
+    kimi: new FakeAgentAdapter("kimi"),
+    opencode: new FakeAgentAdapter("opencode"),
+  }
+  return { registry: new AgentAdapterRegistry(Object.values(byKind)), byKind }
 }

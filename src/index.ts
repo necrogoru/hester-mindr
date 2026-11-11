@@ -1,7 +1,9 @@
 import { join } from "node:path"
 import { BunGitClient } from "./infrastructure/git/git-client.ts"
 import { BunHerdrClient } from "./infrastructure/herdr/herdr-client.ts"
-import { ClaudeAdapter } from "./infrastructure/agents/claude-adapter.ts"
+import { AgentAdapterRegistry } from "./infrastructure/agents/agent-adapter-registry.ts"
+import { HerdrAgentAdapter } from "./infrastructure/agents/herdr-agent-adapter.ts"
+import { AGENT_KINDS } from "./domain/agent.ts"
 import { JsonTaskRepository } from "./infrastructure/persistence/json-task-repository.ts"
 import { JsonlLogger } from "./infrastructure/logging/logger.ts"
 import { SystemClipboardClient } from "./infrastructure/clipboard/clipboard-client.ts"
@@ -72,7 +74,9 @@ async function main(): Promise<void> {
   await loadRepository(repository)
 
   const herdr = new BunHerdrClient()
-  const agents = new ClaudeAdapter(herdr)
+  const agents = new AgentAdapterRegistry(
+    AGENT_KINDS.map((kind) => new HerdrAgentAdapter(herdr, kind)),
+  )
   const clipboard = new SystemClipboardClient()
   const logger = new JsonlLogger(join(stateDir, "logs"))
   for (const warning of repository.listMigrationWarnings()) {
@@ -85,7 +89,7 @@ async function main(): Promise<void> {
   const taskService = new TaskService(repository)
   const projectService = new ProjectService(repository, git, config)
   const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
-  const taskWorkflowService = new TaskWorkflowService(projectService, taskService, executionService)
+  const taskWorkflowService = new TaskWorkflowService(taskService, executionService)
   const diffStatService = new DiffStatService({ repository, git, config, logger })
 
   await new HesterMindrApp({

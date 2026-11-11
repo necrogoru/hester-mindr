@@ -1,4 +1,5 @@
 import { basename } from "node:path"
+import type { AgentKind } from "../domain/agent.ts"
 import type { Task } from "../domain/task.ts"
 
 const MAX_SLUG_LENGTH = 48
@@ -35,10 +36,10 @@ export function buildWorktreePath(
   return `${repo}/.herdr/worktrees/${name}`
 }
 
-export function buildAgentName(task: Task, suffix: string): string {
+export function buildAgentName(kind: AgentKind, task: Task, suffix: string): string {
   const projectName = basename(task.repository) || "project"
   const parts = [
-    "claude",
+    kind,
     slugify(projectName, 4),
     slugify(task.id, 8),
     slugify(task.title, 4),

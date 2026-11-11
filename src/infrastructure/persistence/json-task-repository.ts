@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path"
+import { DEFAULT_AGENT_KIND, isAgentKind, type AgentKind } from "../../domain/agent.ts"
 import type { ResumableTaskStatus, Task, TaskStatus } from "../../domain/task.ts"
 import type { Project } from "../../domain/project.ts"
 import {
@@ -111,6 +112,10 @@ function isTask(value: unknown): value is Task {
   )
 }
 
+function resolveHarness(value: unknown): AgentKind {
+  return typeof value === "string" && isAgentKind(value) ? value : DEFAULT_AGENT_KIND
+}
+
 function isExecution(value: unknown): value is TaskExecution {
   return (
     isRecord(value) &&
@@ -157,10 +162,11 @@ function parseState(raw: unknown, path: string): PersistedState {
     if (!isTask(task)) {
       throw new CorruptStateError(path, new Error("Invalid task entry."))
     }
-    if (typeof task.repository !== "string") {
-      return { ...task, repository: "" }
+    return {
+      ...task,
+      repository: typeof task.repository === "string" ? task.repository : "",
+      harness: resolveHarness(task.harness),
     }
-    return task
   })
   const executions = raw.executions.map((execution) => {
     if (!isExecution(execution)) {

@@ -1,10 +1,12 @@
-import type { Task } from "../domain/task.ts"
+import { DEFAULT_AGENT_KIND, isAgentKind, type AgentKind } from "../domain/agent.ts"
 import type { TaskExecution } from "../domain/execution.ts"
+import type { Task } from "../domain/task.ts"
 import type { TaskRepository } from "../infrastructure/persistence/json-task-repository.ts"
 
 export interface TaskInput {
   title: string
   description: string
+  harness?: AgentKind
 }
 
 export class TaskValidationError extends Error {
@@ -54,13 +56,14 @@ export class TaskService {
   }
 
   async createTask(repository: string, input: TaskInput): Promise<Task> {
-    const { title, description } = validateInput(input)
+    const { title, description, harness } = validateInput(input)
     const timestamp = this.now().toISOString()
     const task: Task = {
       id: this.allocateId(repository),
       repository,
       title,
       description,
+      harness: harness ?? DEFAULT_AGENT_KIND,
       status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -73,11 +76,12 @@ export class TaskService {
     const existing = this.repository.getTask(repository, id)
     if (!existing) throw new TaskNotFoundError(id)
 
-    const { title, description } = validateInput(input)
+    const { title, description, harness } = validateInput(input)
     const updated: Task = {
       ...existing,
       title,
       description,
+      harness: harness ?? existing.harness ?? DEFAULT_AGENT_KIND,
       updatedAt: this.now().toISOString(),
     }
     await this.repository.upsertTask(updated)
@@ -201,8 +205,12 @@ export class TaskService {
 function validateInput(input: TaskInput): TaskInput {
   const title = input.title.trim()
   const description = input.description.trim()
+  const harness = input.harness
   if (title.length === 0) {
     throw new TaskValidationError("A task title is required.")
   }
-  return { title, description }
+  if (harness !== undefined && !isAgentKind(harness)) {
+    throw new TaskValidationError(`Unknown harness "${harness}".`)
+  }
+  return { title, description, harness }
 }

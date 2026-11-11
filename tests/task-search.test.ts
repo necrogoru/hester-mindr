@@ -32,7 +32,7 @@ const CANDIDATES: readonly SearchCandidate[] = [
   {
     repository: "/repos/billing",
     id: "TASK-004",
-    title: "Migración anual de facturas",
+    title: "Naïve invoice migration",
     projectName: "billing",
     updatedAt: "2024-01-01T00:00:00.000Z",
   },
@@ -80,7 +80,7 @@ describe("filterCandidates", () => {
   })
 
   test("ignores accents and case", () => {
-    expect(ids(filterCandidates("MIGRACION", CANDIDATES))).toEqual(["TASK-004"])
+    expect(ids(filterCandidates("NAIVE", CANDIDATES))).toEqual(["TASK-004"])
   })
 
   test("breaks equal recency by relevance", () => {

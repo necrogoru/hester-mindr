@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { ProjectService } from "../src/app/project-service.ts"
 import { ExecutionService } from "../src/app/execution-service.ts"
 import { TaskService } from "../src/app/task-service.ts"
 import { TaskWorkflowService } from "../src/app/task-workflow-service.ts"
 import type { AppConfig } from "../src/config/config.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
-import { FakeAgentAdapter, FakeGitClient, FakeHerdrClient, InMemoryTaskRepository } from "./fakes.ts"
+import {
+  createFakeAgentAdapters,
+  FakeGitClient,
+  FakeHerdrClient,
+  InMemoryTaskRepository,
+} from "./fakes.ts"
 
 const FIXED_ISO = "2024-01-01T00:00:00.000Z"
 const fixedNow = (): Date => new Date(FIXED_ISO)
@@ -17,82 +21,59 @@ function createHarness(options: { agentStopTimeoutMs?: number } = {}) {
   git.resolveRepositoryRootResult = "/repo"
   git.currentBranchResult = "develop"
   const herdr = new FakeHerdrClient()
-  const agents = new FakeAgentAdapter()
-  const projectService = new ProjectService(repository, git, config, fixedNow)
+  const agents = createFakeAgentAdapters()
   const taskService = new TaskService(repository, fixedNow)
   const executionService = new ExecutionService({
     repository,
     git,
     herdr,
-    agents,
+    agents: agents.registry,
     config,
     logger: new NullLogger(),
     now: fixedNow,
     createExecutionId: () => "exec-123456",
     agentStopTimeoutMs: options.agentStopTimeoutMs,
   })
-  const workflow = new TaskWorkflowService(projectService, taskService, executionService)
-  return { repository, git, herdr, agents, workflow }
+  const workflow = new TaskWorkflowService(taskService, executionService)
+  return { repository, git, herdr, agents, executionService, workflow }
 }
 
-describe("TaskWorkflowService.createAndStart", () => {
-  test("saves a task and starts its first execution in the resolved project", async () => {
+async function createStartedTask(h: ReturnType<typeof createHarness>, title: string) {
+  const task = await h.workflow.create("/repo", { title, description: "" })
+  const execution = await h.executionService.start(task.id, task.repository)
+  return { task, execution }
+}
+
+describe("TaskWorkflowService.create", () => {
+  test("saves a Pending task without touching Git or starting it", async () => {
     const h = createHarness()
 
-    const result = await h.workflow.createAndStart("/repo/packages/app", {
+    const task = await h.workflow.create("/repo", {
       title: "Build search",
       description: "Add search support.",
     })
 
-    expect(result.task.repository).toBe("/repo")
-    expect(result.task.status).toBe("in_progress")
-    expect(result.execution?.status).toBe("running")
-    expect(h.repository.getProject("/repo")?.baseBranch).toBe("develop")
-    expect(h.git.createWorktreeCalls).toHaveLength(1)
-    expect(h.agents.startCalls).toHaveLength(1)
-    expect(h.agents.promptCalls).toHaveLength(1)
-  })
-
-  test("returns the Pending task and failed execution details when startup fails", async () => {
-    const h = createHarness()
-    h.herdr.createWorkspaceError = new Error("workspace unavailable")
-
-    const result = await h.workflow.createAndStart("/repo", {
-      title: "Build search",
-      description: "Add search support.",
-    })
-
-    expect(result.task.status).toBe("pending")
-    expect(result.execution?.status).toBe("failed")
-    expect(result.execution?.error).toContain("workspace unavailable")
-    expect(result.error).toContain("workspace unavailable")
-  })
-
-  test("does not save a task when the selected path is not a repository", async () => {
-    const h = createHarness()
-    h.git.resolveRepositoryRootResult = undefined
-
-    await expect(
-      h.workflow.createAndStart("/tmp/not-a-repository", {
-        title: "Invalid project",
-        description: "",
-      }),
-    ).rejects.toThrow("not inside a Git repository")
-    expect(h.repository.listTasks()).toHaveLength(0)
+    expect(task.repository).toBe("/repo")
+    expect(task.status).toBe("pending")
+    expect(task.harness).toBe("claude")
+    expect(h.git.resolveRepositoryRootCalls).toHaveLength(0)
+    expect(h.git.validateRepositoryCalls).toHaveLength(0)
+    expect(h.git.createWorktreeCalls).toHaveLength(0)
+    expect(h.herdr.createWorkspaceCalls).toHaveLength(0)
+    expect(h.herdr.startAgentCalls).toHaveLength(0)
+    for (const adapter of Object.values(h.agents.byKind)) {
+      expect(adapter.startCalls).toHaveLength(0)
+      expect(adapter.promptCalls).toHaveLength(0)
+    }
   })
 })
 
 describe("TaskWorkflowService.cancel", () => {
   test("stops the agent, closes its workspace, and removes its clean worktree", async () => {
     const h = createHarness()
-    const created = await h.workflow.createAndStart("/repo", {
-      title: "Cancel me",
-      description: "",
-    })
-    const execution = created.execution
-    if (execution === undefined) throw new Error("Expected the task to have an execution.")
+    const { task, execution } = await createStartedTask(h, "Cancel me")
 
-    const result = await h.workflow.cancel("/repo", created.task.id, async () => false)
+    const result = await h.workflow.cancel("/repo", task.id, async () => false)
 
     expect(result.task.status).toBe("cancelled")
     expect(result.cleanupState).toBe("complete")
@@ -112,15 +93,10 @@ describe("TaskWorkflowService.cancel", () => {
 
   test("retains a dirty worktree when the user declines removal", async () => {
     const h = createHarness()
-    const created = await h.workflow.createAndStart("/repo", {
-      title: "Keep my changes",
-      description: "",
-    })
-    const execution = created.execution
-    if (execution === undefined) throw new Error("Expected the task to have an execution.")
+    const { task, execution } = await createStartedTask(h, "Keep my changes")
     h.git.uncommittedChangesResult = true
 
-    const result = await h.workflow.cancel("/repo", created.task.id, async () => false)
+    const result = await h.workflow.cancel("/repo", task.id, async () => false)
 
     expect(result.task.status).toBe("cancelled")
     expect(result.cleanupState).toBe("retained")
@@ -131,13 +107,10 @@ describe("TaskWorkflowService.cancel", () => {
 
   test("removes a dirty worktree only after explicit confirmation", async () => {
     const h = createHarness()
-    const created = await h.workflow.createAndStart("/repo", {
-      title: "Confirm removal",
-      description: "",
-    })
+    const { task } = await createStartedTask(h, "Confirm removal")
     h.git.uncommittedChangesResult = true
 
-    const result = await h.workflow.cancel("/repo", created.task.id, async () => true)
+    const result = await h.workflow.cancel("/repo", task.id, async () => true)
 
     expect(result.cleanupState).toBe("complete")
     expect(h.git.removeWorktreeCalls[0]?.allowDirty).toBe(true)
@@ -145,13 +118,10 @@ describe("TaskWorkflowService.cancel", () => {
 
   test("retains the workspace and worktree if agent exit cannot be verified", async () => {
     const h = createHarness({ agentStopTimeoutMs: 0 })
-    const created = await h.workflow.createAndStart("/repo", {
-      title: "Still working",
-      description: "",
-    })
+    const { task } = await createStartedTask(h, "Still working")
     h.herdr.interruptAgentStops = false
 
-    const result = await h.workflow.cancel("/repo", created.task.id, async () => true)
+    const result = await h.workflow.cancel("/repo", task.id, async () => true)
 
     expect(result.cleanupState).toBe("incomplete")
     expect(result.task.status).toBe("cancelled")
@@ -163,13 +133,13 @@ describe("TaskWorkflowService.cancel", () => {
 
   test("cancels a failed attempt without trying to remove a worktree that was never created", async () => {
     const h = createHarness()
+    const task = await h.workflow.create("/repo", { title: "No worktree", description: "" })
     h.git.createWorktreeError = new Error("worktree creation failed")
-    const created = await h.workflow.createAndStart("/repo", {
-      title: "No worktree",
-      description: "",
-    })
+    await expect(h.executionService.start(task.id, task.repository)).rejects.toThrow(
+      "worktree creation failed",
+    )
 
-    const result = await h.workflow.cancel("/repo", created.task.id, async () => false)
+    const result = await h.workflow.cancel("/repo", task.id, async () => false)
 
     expect(result.task.status).toBe("cancelled")
     expect(result.cleanupState).toBe("complete")
