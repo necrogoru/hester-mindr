@@ -115,6 +115,56 @@ describe("TaskFormDialog", () => {
     expect(images.added[0]?.source).toBe("path")
   })
 
+  test("attaches an image typed as a URL", async () => {
+    const { setup, dialog, result, images } = await openForm()
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    await setup.mockInput.typeText("https://example.com/design.png")
+    dialog.handleKey({ name: "return" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+    const form = await result
+
+    expect(form?.images).toHaveLength(1)
+    expect(images.added[0]).toMatchObject({
+      input: "https://example.com/design.png",
+      source: "url",
+    })
+  })
+
+  test("attaches a file chosen with the system picker", async () => {
+    const { setup, dialog, result, images } = await openForm()
+    images.pickedPath = "/tmp/from-picker.jpg"
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ ctrl: true, name: "o" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+    const form = await result
+
+    expect(form?.images[0]?.fileName).toBe("from-picker.jpg")
+    expect(images.added[0]?.source).toBe("picker")
+  })
+
+  test("keeps multiple images attached", async () => {
+    const { setup, dialog, result, images } = await openForm()
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ ctrl: true, name: "v" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+    dialog.handleKey({ ctrl: true, name: "v" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 2)
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+
+    expect((await result)?.images).toHaveLength(2)
+  })
+
   test("attaches an image pasted from the clipboard", async () => {
     const { setup, dialog, result, images } = await openForm()
 
