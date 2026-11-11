@@ -26,7 +26,7 @@ Do not edit files outside your ownership:
 | Owner          | Files |
 | -------------- | ----- |
 | Domain/Application | `src/domain/*.ts`, `src/app/*.ts` |
-| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/*.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
+| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/*.ts`, `src/infrastructure/images/*.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
 | UI             | `src/ui/*.ts`, `src/index.ts` |
 | Tests          | `tests/*.ts` |
 
@@ -36,7 +36,8 @@ Existing modules whose interfaces may evolve as required by the approved change:
 - `src/infrastructure/agents/agent-adapter.ts`
 - `src/infrastructure/logging/logger.ts`
 - `src/config/config.ts`
-- `src/app/prompt-builder.ts`, `src/app/task-service.ts`, `src/app/execution-service.ts`
+- `src/app/prompt-builder.ts`, `src/app/task-service.ts`, `src/app/task-image-service.ts`,
+  `src/app/execution-service.ts`
 
 ## 2. Domain types
 
@@ -50,6 +51,8 @@ export interface Task {
   repository: string
   title: string
   description: string
+  harness?: AgentKind
+  images?: TaskImage[]
   status: TaskStatus
   resumeStatus?: ResumableTaskStatus
   activeExecutionId?: string
@@ -58,6 +61,29 @@ export interface Task {
   completedAt?: string
 }
 ```
+
+`src/domain/task-image.ts`:
+
+```ts
+export type TaskImageSource = "path" | "url" | "clipboard" | "picker"
+export interface TaskImage {
+  id: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  path: string
+  source: TaskImageSource
+  sourceRef?: string
+  addedAt: string
+}
+export const MAX_TASK_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_TASK_IMAGES = 10
+export function detectImageType(bytes: Uint8Array): DetectedImageType | undefined
+```
+
+Images are optional so state written before attachments existed still loads unchanged. The
+repository normalizes malformed image entries by dropping them; it never rejects the board for
+them.
 
 `repository` is the canonical repository root the task belongs to. Task identifiers are allocated
 per repository, so `TASK-001` may exist once per repository. Repository path plus task ID is the
@@ -335,8 +361,13 @@ listTasksForProject(repository: string): Task[]
 getTask(repository: string, id: string): Task | undefined
 getLatestExecution(repository: string, taskId: string): TaskExecution | undefined
 getActiveExecution(repository: string, taskId: string): TaskExecution | undefined
-createTask(repository: string, input: { title: string; description: string }): Promise<Task>
-updateTask(repository: string, id: string, input): Promise<Task>
+allocateTaskId(repository: string): string
+createTask(
+  repository: string,
+  input: { title: string; description: string },
+  options?: { id?: string; images?: TaskImage[] },
+): Promise<Task>
+updateTask(repository: string, id: string, input, images?: TaskImage[]): Promise<Task>
 deleteTask(repository: string, id: string): Promise<void>
 markDone(repository: string, id: string): Promise<Task>
 markOnHold(repository: string, id: string): Promise<Task>
@@ -406,6 +437,28 @@ back to `config.baseBranch`). `refreshAll()` shares one in-flight run between ov
 A Git failure keeps the last known stat and is logged once per execution as `diff-stat.failed`; a
 missing worktree drops the stat. Stats are never persisted.
 
+`TaskImageService`:
+
+```ts
+interface TaskImageOperations {
+  addFromPath(repository, taskId, input, existingCount?, source?): Promise<TaskImage>
+  addFromUrl(repository, taskId, input, existingCount?): Promise<TaskImage>
+  addFromClipboard(repository, taskId, existingCount?): Promise<TaskImage>
+  pickImageFile(): Promise<string | undefined>
+  pruneTaskDir(repository, taskId, keep: readonly TaskImage[]): Promise<void>
+  deleteTaskDir(repository, taskId): Promise<void>
+}
+```
+
+It depends on four ports: `ImageStore`, `ClipboardImageReader`, `ImageFilePicker`, and
+`ImageDownloader`. The system adapters are `FileImageStore`, `SystemClipboardImageReader`,
+`SystemImageFilePicker`, and `HttpImageDownloader`. The service validates image signatures, the
+10 MB per-image budget, and the 10-image task budget. `TaskWorkflowService.create` forwards
+`{ id, images }` to `TaskService`; `TaskWorkflowService.delete` removes the task and then its
+attachment directory (best effort). The form preallocates the task id so images can be written
+before the task exists; cancelling a new task removes that directory, while cancelling an edit
+prunes files added during the edit.
+
 ## 5. UI contract
 
 ### 5.1 Wiring (`src/index.ts`)
@@ -454,14 +507,13 @@ await new HesterMindrApp({ projectService, taskService, taskWorkflowService, exe
 
 ```ts
 export interface TaskWorkflowService {
-  createAndStart(repository: string, input: { title: string; description: string }): Promise<TaskWorkflowResult>
+  create(
+    repository: string,
+    input: { title: string; description: string },
+    options?: { id?: string; images?: TaskImage[] },
+  ): Promise<Task>
+  delete(repository: string, taskId: string): Promise<void>
   cancel(repository: string, taskId: string, confirmDirtyWorktree: (path: string) => Promise<boolean>): Promise<TaskCancellationResult>
-}
-
-export interface TaskWorkflowResult {
-  task: Task
-  execution?: TaskExecution
-  error?: string
 }
 
 export type CancellationCleanupState = "complete" | "retained" | "incomplete"
@@ -564,13 +616,17 @@ export class HesterMindrApp {
 
 ### 5.4 Dialogs
 
-- `src/ui/task-form.ts`: `TaskFormDialog` with a title `InputRenderable` and description
-  `TextareaRenderable`. `Tab` switches focus, `ctrl+s` saves, `escape` cancels. Returns a
-  `{title, description}` result or `undefined` on cancel.
-- `src/ui/task-details.ts`: `TaskDetailsDialog` shows title, description, repository, status,
-  execution id, branch, worktree path, workspace id, agent name/status, and any `execution.error`.
-  `c` copies all details; `t`, `d`, `p`, `r`, `b`, `w`, and `s` copy title, description, prompt,
-  repository, branch, worktree, and workspace respectively when available. `escape` closes.
+- `src/ui/task-form.ts`: `TaskFormDialog` with a title `InputRenderable`, description
+  `TextareaRenderable`, and a `TaskImageField`. `Tab` switches focus, `ctrl+s` saves, `escape`
+  cancels. Returns `{title, description, harness, images}` or `undefined` on cancel.
+- `src/ui/task-image-field.ts`: the images section. `Enter` attaches a typed path or URL,
+  `ctrl+v` attaches a clipboard image (falling back to clipboard text in the input), `ctrl+o` opens
+  the system picker, and `ctrl+x` removes the last image. It lists each image with size and source.
+- `src/ui/task-details.ts`: `TaskDetailsDialog` shows title, description, images, repository,
+  status, execution id, branch, worktree path, workspace id, agent name/status, and any
+  `execution.error`. `c` copies all details; `t`, `d`, `p`, `r`, `i`, `b`, `w`, and `s` copy title,
+  description, prompt, repository, image paths, branch, worktree, and workspace respectively when
+  available. `escape` closes.
 - `src/ui/confirmation-dialog.ts`: `ConfirmationDialog` with a yes/no prompt. `y`/`return`
   confirm, `n`/`escape` cancel. Used for cancellation cleanup and dirty-worktree deletion; deleting
   a dirty worktree requires explicit confirmation.
@@ -634,7 +690,10 @@ class FakeAgentAdapter implements AgentAdapter
 
 Required coverage:
 
-- prompt-builder: prompt includes id/title/description and working rules; `slugify` handles
+- task-image-service: path copies, URL downloads, clipboard reads, signature detection, byte and
+  count limits, relative path resolution, prune/delete housekeeping, and the no-image clipboard
+  error. System source tests cover command selection, picker fallback/cancel, and missing commands.
+- prompt-builder: prompt includes id/title/description, attached image paths, and working rules; `slugify` handles
   unicode, punctuation, length, and empty input; branch is `agent/<id>-<slug>`; agent names match
   `/^[a-z][a-z0-9_-]{0,31}$/`; worktree paths are sanitized and live under
   `<repository>/.herdr/worktrees/`.

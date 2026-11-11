@@ -4,6 +4,7 @@ import type { ProjectService } from "../app/project-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
+import type { TaskImageOperations } from "../app/task-image-service.ts"
 import type { AppConfig } from "../config/config.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
@@ -15,6 +16,7 @@ export interface AppServices {
   taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
   diffStatService: DiffStatService
+  imageService: TaskImageOperations
   clipboard: ClipboardClient
   config: AppConfig
   repositoryContext?: string
@@ -59,6 +61,7 @@ export class HesterMindrApp {
         taskWorkflowService: this.services.taskWorkflowService,
         executionService: this.services.executionService,
         diffStatService: this.services.diffStatService,
+        imageService: this.services.imageService,
         clipboard: this.services.clipboard,
         logger: this.services.logger,
         onQuit: () => this.shutdown(),

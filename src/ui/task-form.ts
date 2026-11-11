@@ -8,35 +8,48 @@ import {
   type KeyEvent,
 } from "@opentui/core"
 import { DEFAULT_AGENT_KIND, type AgentKind } from "../domain/agent.ts"
+import type { TaskImage } from "../domain/task-image.ts"
+import type { TaskImageAttacher } from "../app/task-image-service.ts"
+import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
 import { cycleHarness, harnessLabel } from "./harness.ts"
+import { TaskImageField } from "./task-image-field.ts"
 
 export interface TaskFormResult {
   title: string
   description: string
   harness: AgentKind
+  images: TaskImage[]
 }
 
 export interface TaskFormOpenOptions {
   heading: string
+  repository: string
+  taskId: string
   title: string
   description: string
   harness?: AgentKind
+  images?: readonly TaskImage[]
 }
 
-type FormFocus = "title" | "description" | "harness"
+type FormFocus = "title" | "description" | "images" | "harness"
 
-const FOCUS_ORDER: readonly FormFocus[] = ["title", "description", "harness"]
+const FOCUS_ORDER: readonly FormFocus[] = ["title", "description", "images", "harness"]
 
 export class TaskFormDialog extends BoxRenderable {
   private readonly titleInput: InputRenderable
   private readonly descriptionInput: TextareaRenderable
+  private readonly imageField: TaskImageField
   private readonly harnessText: TextRenderable
   private readonly errorText: TextRenderable
   private resolve: ((value: TaskFormResult | undefined) => void) | undefined
   private focusTarget: FormFocus = "title"
   private harness: AgentKind = DEFAULT_AGENT_KIND
 
-  constructor(renderer: CliRenderer) {
+  constructor(
+    renderer: CliRenderer,
+    imageAttacher: TaskImageAttacher,
+    clipboard: ClipboardClient,
+  ) {
     super(renderer, {
       id: "task-form",
       visible: false,
@@ -65,6 +78,7 @@ export class TaskFormDialog extends BoxRenderable {
       flexGrow: 1,
       placeholder: "Describe the work to be done",
     })
+    this.imageField = new TaskImageField(renderer, imageAttacher, clipboard)
     this.harnessText = new TextRenderable(renderer, {
       id: "task-form-harness",
       content: "",
@@ -81,6 +95,7 @@ export class TaskFormDialog extends BoxRenderable {
     this.add(this.titleInput)
     this.add(new TextRenderable(renderer, { id: "task-form-description-label", content: "Description" }))
     this.add(this.descriptionInput)
+    this.add(this.imageField)
     this.add(new TextRenderable(renderer, { id: "task-form-harness-label", content: "Harness" }))
     this.add(this.harnessText)
     this.add(this.errorText)
@@ -97,6 +112,7 @@ export class TaskFormDialog extends BoxRenderable {
     this.title = options.heading
     this.titleInput.value = options.title
     this.descriptionInput.setText(options.description)
+    this.imageField.open(options.repository, options.taskId, options.images ?? [])
     this.harness = options.harness ?? DEFAULT_AGENT_KIND
     this.errorText.content = ""
     this.visible = true
@@ -114,6 +130,9 @@ export class TaskFormDialog extends BoxRenderable {
     if (key.name === "tab") {
       const nextFocus = FOCUS_ORDER[(FOCUS_ORDER.indexOf(this.focusTarget) + 1) % FOCUS_ORDER.length]!
       this.setFocus(nextFocus)
+      return true
+    }
+    if (this.focusTarget === "images" && this.imageField.handleKey(key)) {
       return true
     }
     if (key.name === "left" && this.focusTarget === "harness") {
@@ -139,7 +158,12 @@ export class TaskFormDialog extends BoxRenderable {
       this.setFocus("title")
       return
     }
-    this.finish({ title, description, harness: this.harness })
+    this.finish({
+      title,
+      description,
+      harness: this.harness,
+      images: this.imageField.value,
+    })
   }
 
   private setHarness(harness: AgentKind): void {
@@ -156,10 +180,13 @@ export class TaskFormDialog extends BoxRenderable {
     this.focusTarget = target
     this.titleInput.blur()
     this.descriptionInput.blur()
+    this.imageField.blur()
     if (target === "title") {
       this.titleInput.focus()
     } else if (target === "description") {
       this.descriptionInput.focus()
+    } else if (target === "images") {
+      this.imageField.focus()
     }
     this.renderHarness()
   }
@@ -168,6 +195,7 @@ export class TaskFormDialog extends BoxRenderable {
     this.visible = false
     this.titleInput.blur()
     this.descriptionInput.blur()
+    this.imageField.blur()
     const resolve = this.resolve
     this.resolve = undefined
     resolve?.(value)

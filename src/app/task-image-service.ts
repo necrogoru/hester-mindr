@@ -89,7 +89,12 @@ export interface TaskImageAttacher {
   pickImageFile(): Promise<string | undefined>
 }
 
-export class TaskImageService implements TaskImageAttacher {
+export interface TaskImageOperations extends TaskImageAttacher {
+  pruneTaskDir(repository: string, taskId: string, keep: readonly TaskImage[]): Promise<void>
+  deleteTaskDir(repository: string, taskId: string): Promise<void>
+}
+
+export class TaskImageService implements TaskImageOperations {
   private readonly now: () => Date
   private readonly createId: () => string
 

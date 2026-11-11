@@ -1,9 +1,11 @@
 import { DEFAULT_AGENT_KIND } from "../domain/agent.ts"
 import type { Project } from "../domain/project.ts"
 import type { Task } from "../domain/task.ts"
+import type { TaskImage } from "../domain/task-image.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskService } from "../app/task-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
+import type { TaskImageOperations } from "../app/task-image-service.ts"
 import type { RefreshSelection } from "./task-list.ts"
 import type { ProjectPickerDialog } from "./project-picker.ts"
 import type { TaskFormDialog } from "./task-form.ts"
@@ -16,6 +18,7 @@ export interface TaskFormFlowDeps {
   projectService: ProjectService
   taskService: TaskService
   taskWorkflowService: TaskWorkflowService
+  images: TaskImageOperations
   form: TaskFormDialog
   projectPicker: ProjectPickerDialog
   repositoryContext?: string
@@ -46,24 +49,40 @@ export class TaskFormFlow {
       return
     }
 
+    const originalImages = task.images ?? []
     this.deps.setModal("form")
     void this.deps.form
       .open({
         heading: `Edit ${task.id}`,
+        repository: task.repository,
+        taskId: task.id,
         title: task.title,
         description: task.description,
         harness: task.harness ?? DEFAULT_AGENT_KIND,
+        images: originalImages,
       })
       .then(async (result) => {
         this.deps.setModal(null)
         if (!result) {
+          await this.pruneImages(task.repository, task.id, originalImages)
           this.deps.refresh()
           return
         }
         try {
-          await this.deps.taskService.updateTask(task.repository, task.id, result)
+          await this.deps.taskService.updateTask(
+            task.repository,
+            task.id,
+            {
+              title: result.title,
+              description: result.description,
+              harness: result.harness,
+            },
+            result.images,
+          )
+          await this.pruneImages(task.repository, task.id, result.images)
           this.deps.setStatus(`Updated ${task.id}.`)
         } catch (error) {
+          await this.pruneImages(task.repository, task.id, originalImages)
           this.deps.setStatus(errorMessage(error))
         }
         this.deps.refresh()
@@ -103,23 +122,36 @@ export class TaskFormFlow {
       return
     }
 
+    const taskId = this.deps.taskService.allocateTaskId(project.repository)
     this.deps.setModal("form")
     void this.deps.form
       .open({
         heading: `New Task · ${project.name}`,
+        repository: project.repository,
+        taskId,
         title: "",
         description: "",
         harness: DEFAULT_AGENT_KIND,
+        images: [],
       })
       .then(async (result) => {
         this.deps.setModal(null)
         if (!result) {
+          await this.deleteImages(project.repository, taskId)
           this.deps.refresh()
           return
         }
         let selection: RefreshSelection | undefined
         try {
-          const task = await this.deps.taskWorkflowService.create(project.repository, result)
+          const task = await this.deps.taskWorkflowService.create(
+            project.repository,
+            {
+              title: result.title,
+              description: result.description,
+              harness: result.harness,
+            },
+            { id: taskId, images: result.images },
+          )
           const harness = harnessLabel(task.harness ?? DEFAULT_AGENT_KIND)
           const message = `Created ${task.id} with ${harness}. Press s to start it.`
           this.deps.setStatus(
@@ -128,10 +160,31 @@ export class TaskFormFlow {
           // Focus the task that was just created instead of leaving the cursor on the old task.
           selection = { task: { repository: task.repository, id: task.id } }
         } catch (error) {
+          await this.deleteImages(project.repository, taskId)
           this.deps.setStatus(errorMessage(error))
         }
         this.deps.refresh(selection)
       })
+  }
+
+  private async pruneImages(
+    repository: string,
+    taskId: string,
+    images: readonly TaskImage[],
+  ): Promise<void> {
+    try {
+      await this.deps.images.pruneTaskDir(repository, taskId, images)
+    } catch {
+      // Orphaned attachment files must not block the form flow.
+    }
+  }
+
+  private async deleteImages(repository: string, taskId: string): Promise<void> {
+    try {
+      await this.deps.images.deleteTaskDir(repository, taskId)
+    } catch {
+      // Orphaned attachment files must not block the form flow.
+    }
   }
 }
 

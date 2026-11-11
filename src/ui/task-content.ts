@@ -5,6 +5,7 @@ import { DEFAULT_AGENT_KIND } from "../domain/agent.ts"
 import { buildTaskPrompt } from "../app/prompt-builder.ts"
 import { formatDiffDetails } from "./diff-stat-format.ts"
 import { harnessLabel } from "./harness.ts"
+import { formatImageSize } from "./task-image-format.ts"
 
 export interface CopyOption {
   key: string
@@ -29,6 +30,9 @@ export function formatTaskDetails(
     "",
     "Description:",
     task.description,
+    "",
+    "Images:",
+    ...formatImages(task),
   ]
 
   if (execution) {
@@ -65,6 +69,16 @@ export function formatTaskDetails(
   return lines.filter((line): line is string => line !== undefined).join("\n")
 }
 
+function formatImages(task: Task): string[] {
+  const images = task.images ?? []
+  if (images.length === 0) return ["  (none)"]
+  return images.flatMap((image, index) => [
+    `  ${index + 1}. ${image.fileName} (${image.mimeType}, ${formatImageSize(image.sizeBytes)})`,
+    `     Source: ${image.source}${image.sourceRef === undefined ? "" : ` (${image.sourceRef})`}`,
+    `     Path: ${image.path}`,
+  ])
+}
+
 export function buildCopyOptions(
   task: Task,
   execution: TaskExecution | undefined,
@@ -77,6 +91,14 @@ export function buildCopyOptions(
     { key: "p", label: "prompt", text: buildTaskPrompt(task) },
     { key: "r", label: "repository", text: task.repository },
   ]
+  const images = task.images ?? []
+  if (images.length > 0) {
+    options.push({
+      key: "i",
+      label: "images",
+      text: images.map((image) => image.path).join("\n"),
+    })
+  }
 
   if (execution) {
     options.push(

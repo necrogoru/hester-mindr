@@ -143,6 +143,7 @@ t        copy title
 d        copy description
 p        copy agent prompt
 r        copy repository
+i        copy image paths (when the task has images)
 b        copy branch
 w        copy worktree path
 s        copy workspace id (when available)
@@ -150,6 +151,12 @@ s        copy workspace id (when available)
 
 Copy uses the native clipboard command when available and falls back to the terminal's OSC52
 clipboard protocol.
+
+The new-task and edit-task forms have an Images section (reach it with `Tab`). Type a local path or
+an http(s) URL and press `Enter`, press `ctrl+o` to choose a file with the system picker, or press
+`ctrl+v` to attach an image from the clipboard. `ctrl+x` removes the last attached image. Images
+are copied under `~/hester-mindr/attachments/`, outside the repository, and are included as
+absolute paths in the prompt the agent receives when the task starts.
 
 Task status is readable without color: `○` Pending, `●` In Progress, `Ⅱ` On Hold, `×` Cancelled,
 `✓` Done. Agent state is displayed separately in the `RUN` column with the same Nerd Font glyphs

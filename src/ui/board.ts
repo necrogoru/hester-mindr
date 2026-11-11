@@ -15,6 +15,7 @@ import type { ProjectService } from "../app/project-service.ts"
 import type { TaskWorkflowService } from "../app/task-workflow-service.ts"
 import type { ExecutionService } from "../app/execution-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
+import type { TaskImageOperations } from "../app/task-image-service.ts"
 import type { Logger } from "../infrastructure/logging/logger.ts"
 import { TaskListView, type ProjectTaskGroup, type RefreshSelection, type TaskRow } from "./task-list.ts"
 import { TaskFormDialog } from "./task-form.ts"
@@ -38,6 +39,7 @@ export interface BoardOptions {
   taskWorkflowService: TaskWorkflowService
   executionService: ExecutionService
   diffStatService: DiffStatService
+  imageService: TaskImageOperations
   clipboard: ClipboardClient
   logger: Logger
   onQuit: () => void
@@ -89,6 +91,7 @@ export class Board extends BoxRenderable {
   private readonly taskWorkflowService: TaskWorkflowService
   private readonly executionService: ExecutionService
   private readonly diffStatService: DiffStatService
+  private readonly imageService: TaskImageOperations
   private readonly clipboard: ClipboardClient
   private readonly logger: Logger
   private readonly onQuit: () => void
@@ -134,6 +137,7 @@ export class Board extends BoxRenderable {
     this.taskWorkflowService = options.taskWorkflowService
     this.executionService = options.executionService
     this.diffStatService = options.diffStatService
+    this.imageService = options.imageService
     this.clipboard = options.clipboard
     this.logger = options.logger
     this.onQuit = options.onQuit
@@ -198,12 +202,13 @@ export class Board extends BoxRenderable {
     this.add(this.footer)
     this.renderFooter()
 
-    this.form = new TaskFormDialog(this.renderer)
+    this.form = new TaskFormDialog(this.renderer, options.imageService, options.clipboard)
     this.projectPicker = new ProjectPickerDialog(this.renderer)
     this.formFlow = new TaskFormFlow({
       projectService: options.projectService,
       taskService: options.taskService,
       taskWorkflowService: options.taskWorkflowService,
+      images: options.imageService,
       form: this.form,
       projectPicker: this.projectPicker,
       repositoryContext: options.repositoryContext,
@@ -704,7 +709,7 @@ export class Board extends BoxRenderable {
         return
       }
       try {
-        await this.taskService.deleteTask(row.task.repository, row.task.id)
+        await this.taskWorkflowService.delete(row.task.repository, row.task.id)
         this.setStatus(
           hasRun
             ? `Deleted ${row.task.id}. Any worktree or branch it created was left on disk.`

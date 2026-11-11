@@ -4,6 +4,9 @@ import { createTestRenderer } from "@opentui/core/testing"
 import { AGENT_KINDS, type AgentKind } from "../src/domain/agent.ts"
 import { cycleHarness, harnessLabel } from "../src/ui/harness.ts"
 import { TaskFormDialog } from "../src/ui/task-form.ts"
+import { FakeTaskImageService } from "./fakes.ts"
+
+const clipboard = { copy: async () => false }
 
 describe("cycleHarness", () => {
   test("cycles forward and wraps", () => {
@@ -34,14 +37,22 @@ describe("TaskFormDialog", () => {
   })
 
   async function openForm(harness?: AgentKind) {
-    const setup = await createTestRenderer({ width: 100, height: 30 })
+    const setup = await createTestRenderer({ width: 100, height: 40 })
     destroyRenderer = () => setup.renderer.destroy()
 
-    const dialog = new TaskFormDialog(setup.renderer)
+    const images = new FakeTaskImageService()
+    const dialog = new TaskFormDialog(setup.renderer, images, clipboard)
     setup.renderer.root.add(dialog)
-    const result = dialog.open({ heading: "New Task", title: "Task", description: "", harness })
+    const result = dialog.open({
+      heading: "New Task",
+      repository: "/repo/shop",
+      taskId: "TASK-001",
+      title: "Task",
+      description: "",
+      harness,
+    })
     await setup.flush()
-    return { setup, dialog, result }
+    return { setup, dialog, result, images }
   }
 
   test("uses an opaque background so form text stays separate from the board", async () => {
@@ -55,6 +66,7 @@ describe("TaskFormDialog", () => {
 
     dialog.handleKey({ name: "tab" } as KeyEvent)
     dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
     dialog.handleKey({ name: "right" } as KeyEvent)
     await setup.flush()
     expect(setup.captureCharFrame()).toContain("‹ Kimi Code ›")
@@ -62,7 +74,12 @@ describe("TaskFormDialog", () => {
     dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
     await setup.flush()
 
-    expect(await result).toEqual({ title: "Task", description: "", harness: "kimi" })
+    expect(await result).toEqual({
+      title: "Task",
+      description: "",
+      harness: "kimi",
+      images: [],
+    })
   })
 
   test("defaults the harness to Claude", async () => {
@@ -70,6 +87,60 @@ describe("TaskFormDialog", () => {
 
     dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
 
-    expect(await result).toEqual({ title: "Task", description: "", harness: "claude" })
+    expect(await result).toEqual({
+      title: "Task",
+      description: "",
+      harness: "claude",
+      images: [],
+    })
+  })
+
+  test("attaches an image typed as a path", async () => {
+    const { setup, dialog, result, images } = await openForm()
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    await setup.mockInput.typeText("/tmp/screenshot.png")
+    dialog.handleKey({ name: "return" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+    await setup.flush()
+
+    expect(setup.captureCharFrame()).toContain("screenshot.png")
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+    const form = await result
+
+    expect(form?.images).toHaveLength(1)
+    expect(form?.images[0]?.fileName).toBe("screenshot.png")
+    expect(images.added[0]?.source).toBe("path")
+  })
+
+  test("attaches an image pasted from the clipboard", async () => {
+    const { setup, dialog, result, images } = await openForm()
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ ctrl: true, name: "v" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+    const form = await result
+
+    expect(form?.images[0]?.source).toBe("clipboard")
+  })
+
+  test("removes the last attached image with ctrl+x", async () => {
+    const { setup, dialog, result, images } = await openForm()
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    dialog.handleKey({ ctrl: true, name: "v" } as KeyEvent)
+    await setup.waitFor(() => images.added.length === 1)
+    dialog.handleKey({ ctrl: true, name: "x" } as KeyEvent)
+    await setup.flush()
+
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+
+    expect((await result)?.images).toEqual([])
   })
 })

@@ -5,6 +5,8 @@ import {
   type AgentStatus,
 } from "../src/domain/agent.ts"
 import type { Task } from "../src/domain/task.ts"
+import type { TaskImage, TaskImageSource } from "../src/domain/task-image.ts"
+import type { TaskImageOperations } from "../src/app/task-image-service.ts"
 import type { Project } from "../src/domain/project.ts"
 import type { DiffStat } from "../src/domain/diff-stat.ts"
 import {
@@ -447,4 +449,82 @@ export function createFakeAgentAdapters(): FakeAgentAdapters {
     opencode: new FakeAgentAdapter("opencode"),
   }
   return { registry: new AgentAdapterRegistry(Object.values(byKind)), byKind }
+}
+
+export interface ImageCall {
+  repository: string
+  taskId: string
+  input?: string
+  source: TaskImageSource
+}
+
+export class FakeTaskImageService implements TaskImageOperations {
+  readonly added: ImageCall[] = []
+  readonly pruned: Array<{ repository: string; taskId: string; keep: readonly TaskImage[] }> = []
+  readonly removed: Array<{ repository: string; taskId: string }> = []
+  pickedPath: string | undefined
+
+  async addFromPath(
+    repository: string,
+    taskId: string,
+    input: string,
+    _existingCount = 0,
+    source: "path" | "picker" = "path",
+  ): Promise<TaskImage> {
+    this.added.push({ repository, taskId, input, source })
+    return makeImage(taskId, input.split("/").at(-1) ?? "image.png", source, input)
+  }
+
+  async addFromUrl(
+    repository: string,
+    taskId: string,
+    input: string,
+    _existingCount = 0,
+  ): Promise<TaskImage> {
+    this.added.push({ repository, taskId, input, source: "url" })
+    return makeImage(taskId, input.split("/").at(-1) ?? "image.png", "url", input)
+  }
+
+  async addFromClipboard(
+    repository: string,
+    taskId: string,
+    _existingCount = 0,
+  ): Promise<TaskImage> {
+    this.added.push({ repository, taskId, source: "clipboard" })
+    return makeImage(taskId, "clipboard.png", "clipboard")
+  }
+
+  async pickImageFile(): Promise<string | undefined> {
+    return this.pickedPath
+  }
+
+  async pruneTaskDir(
+    repository: string,
+    taskId: string,
+    keep: readonly TaskImage[],
+  ): Promise<void> {
+    this.pruned.push({ repository, taskId, keep })
+  }
+
+  async deleteTaskDir(repository: string, taskId: string): Promise<void> {
+    this.removed.push({ repository, taskId })
+  }
+}
+
+function makeImage(
+  taskId: string,
+  fileName: string,
+  source: TaskImageSource,
+  sourceRef?: string,
+): TaskImage {
+  return {
+    id: `image-${taskId}-${fileName}`,
+    fileName,
+    mimeType: "image/png",
+    sizeBytes: 1024,
+    path: `/state/attachments/${taskId}/${fileName}`,
+    source,
+    ...(sourceRef === undefined ? {} : { sourceRef }),
+    addedAt: "2024-01-01T00:00:00.000Z",
+  }
 }

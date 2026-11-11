@@ -7,6 +7,12 @@ import { AGENT_KINDS } from "./domain/agent.ts"
 import { JsonTaskRepository } from "./infrastructure/persistence/json-task-repository.ts"
 import { JsonlLogger } from "./infrastructure/logging/logger.ts"
 import { SystemClipboardClient } from "./infrastructure/clipboard/clipboard-client.ts"
+import { FileImageStore } from "./infrastructure/images/file-image-store.ts"
+import { HttpImageDownloader } from "./infrastructure/images/http-image-downloader.ts"
+import {
+  SystemClipboardImageReader,
+  SystemImageFilePicker,
+} from "./infrastructure/images/system-image-source.ts"
 import {
   configFilePath,
   loadConfig,
@@ -20,6 +26,7 @@ import { ProjectService } from "./app/project-service.ts"
 import { TaskWorkflowService } from "./app/task-workflow-service.ts"
 import { ExecutionService } from "./app/execution-service.ts"
 import { DiffStatService } from "./app/diff-stat-service.ts"
+import { TaskImageService } from "./app/task-image-service.ts"
 import { resolveSessionRepository } from "./app/repository-resolver.ts"
 import { resolvePluginRepositoryContext } from "./app/herdr-plugin-context.ts"
 import { HesterMindrApp } from "./ui/app.ts"
@@ -89,7 +96,13 @@ async function main(): Promise<void> {
   const taskService = new TaskService(repository)
   const projectService = new ProjectService(repository, git, config)
   const executionService = new ExecutionService({ repository, git, herdr, agents, config, logger })
-  const taskWorkflowService = new TaskWorkflowService(taskService, executionService)
+  const imageService = new TaskImageService({
+    store: new FileImageStore(stateDir),
+    clipboard: new SystemClipboardImageReader(),
+    picker: new SystemImageFilePicker(),
+    downloader: new HttpImageDownloader(),
+  })
+  const taskWorkflowService = new TaskWorkflowService(taskService, executionService, imageService)
   const diffStatService = new DiffStatService({ repository, git, config, logger })
 
   await new HesterMindrApp({
@@ -98,6 +111,7 @@ async function main(): Promise<void> {
     taskWorkflowService,
     executionService,
     diffStatService,
+    imageService,
     clipboard,
     config,
     repositoryContext,

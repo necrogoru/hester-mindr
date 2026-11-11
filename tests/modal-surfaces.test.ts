@@ -13,6 +13,7 @@ import {
   createFakeAgentAdapters,
   FakeGitClient,
   FakeHerdrClient,
+  FakeTaskImageService,
   InMemoryTaskRepository,
 } from "./fakes.ts"
 
@@ -55,6 +56,7 @@ async function seededServices() {
     executionService,
     taskWorkflowService: new TaskWorkflowService(taskService, executionService),
     diffStatService: new DiffStatService({ repository, git, config, logger }),
+    imageService: new FakeTaskImageService(),
     clipboard: { copy: async () => false },
     logger,
   }

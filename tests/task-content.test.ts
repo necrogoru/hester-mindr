@@ -77,6 +77,67 @@ describe("task content", () => {
     expect(details).toContain("Cleanup:\nWorktree retained at /repo/.herdr/worktrees/task-004")
   })
 
+  test("lists attached images with their source and stored path", () => {
+    const details = formatTaskDetails(
+      {
+        ...task,
+        images: [
+          {
+            id: "image-1",
+            fileName: "shot.png",
+            mimeType: "image/png",
+            sizeBytes: 24576,
+            path: "/state/attachments/repo/TASK-004/shot.png",
+            source: "clipboard",
+            addedAt: "2024-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+      execution,
+    )
+
+    expect(details).toContain("Images:")
+    expect(details).toContain("1. shot.png (image/png, 24 KB)")
+    expect(details).toContain("Source: clipboard")
+    expect(details).toContain("Path: /state/attachments/repo/TASK-004/shot.png")
+  })
+
+  test("shows an empty image section when the task has no images", () => {
+    expect(formatTaskDetails(task, execution)).toContain("Images:\n  (none)")
+  })
+
+  test("offers a copy option with all image paths", () => {
+    const withImages: Task = {
+      ...task,
+      images: [
+        {
+          id: "image-1",
+          fileName: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 10,
+          path: "/state/a.png",
+          source: "path",
+          addedAt: "2024-01-01T00:00:00.000Z",
+        },
+        {
+          id: "image-2",
+          fileName: "b.jpg",
+          mimeType: "image/jpeg",
+          sizeBytes: 20,
+          path: "/state/b.jpg",
+          source: "url",
+          sourceRef: "https://example.com/b.jpg",
+          addedAt: "2024-01-01T00:00:00.000Z",
+        },
+      ],
+    }
+
+    const options = buildCopyOptions(withImages, undefined)
+
+    expect(options.map((option) => option.key)).toEqual(["c", "t", "d", "p", "r", "i"])
+    expect(copyOptionForKey(options, "i")?.text).toBe("/state/a.png\n/state/b.jpg")
+  })
+
   test("builds copy options for task and execution content", () => {
     const options = buildCopyOptions(task, execution)
 

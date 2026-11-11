@@ -88,11 +88,13 @@ hester-mindr/
 │   │   ├── task-workflow-service.ts
 │   │   ├── execution-service.ts
 │   │   ├── diff-stat-service.ts
+│   │   ├── task-image-service.ts
 │   │   └── prompt-builder.ts
 │   │
 │   ├── domain/
 │   │   ├── project.ts
 │   │   ├── task.ts
+│   │   ├── task-image.ts
 │   │   ├── execution.ts
 │   │   ├── diff-stat.ts
 │   │   └── agent.ts
@@ -105,6 +107,10 @@ hester-mindr/
 │   │   ├── agents/
 │   │   │   ├── agent-adapter.ts
 │   │   │   └── claude-adapter.ts
+│   │   ├── images/
+│   │   │   ├── file-image-store.ts
+│   │   │   ├── http-image-downloader.ts
+│   │   │   └── system-image-source.ts
 │   │   └── persistence/
 │   │       └── json-task-repository.ts
 │   │
@@ -149,6 +155,7 @@ interface Task {
   repository: string
   title: string
   description: string
+  images?: TaskImage[]
   status: TaskStatus
   resumeStatus?: ResumableTaskStatus
 
@@ -157,6 +164,17 @@ interface Task {
   createdAt: string
   updatedAt: string
   completedAt?: string
+}
+
+interface TaskImage {
+  id: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  path: string
+  source: "path" | "url" | "clipboard" | "picker"
+  sourceRef?: string
+  addedAt: string
 }
 ```
 
@@ -545,6 +563,33 @@ failure at any later step (worktree, workspace, agent, prompt) can be recorded w
 metadata. A failed startup returns the task to Pending. A later retry uses a fresh
 execution-specific branch, worktree, and workspace rather than reusing the failed attempt.
 
+### Task images
+
+A task may carry up to ten reference images. They are attached from the new-task and edit-task
+forms through four sources: a typed local path, an http(s) URL, the system file picker, or a
+clipboard image (`ctrl+v`). The form also accepts clipboard text, which becomes a path or URL in
+the image input rather than an attachment.
+
+`TaskImageService` validates the bytes, not the extension: PNG, JPEG, GIF, and WebP signatures are
+accepted, each image is capped at 10 MB, and rejected input returns a user-visible error. URL
+downloads use a 15-second timeout and a capped stream. The system adapters are:
+
+- `SystemClipboardImageReader`: NSPasteboard through JXA on macOS, `wl-paste`/`xclip` on Linux.
+- `SystemImageFilePicker`: `osascript` on macOS, `zenity`/`kdialog` on Linux.
+- `HttpImageDownloader`: fetch with redirects, timeout, and byte cap.
+- `FileImageStore`: writes under
+  `~/hester-mindr/attachments/<repository-name>-<hash>/<task-id>/<image-id>-<slug>.<ext>`.
+
+Images live outside the repository and its worktrees, so they never appear in the diff or get
+committed. The form preallocates the task id, which lets attachments be written before the task is
+saved: cancelling a new task removes its directory, cancelling an edit prunes files added during
+that edit, saving prunes images removed from the list, and deleting a task removes its directory.
+Legacy tasks without `images` load unchanged.
+
+`buildTaskPrompt` and `buildTaskResumePrompt` append an "Attached images" section with the absolute
+path, MIME type, and byte size of every image; the agent is asked to open them before starting.
+The details view lists each image with its source and path, and `i` copies all image paths.
+
 ## 11. Failure Handling
 
 Partial execution creation is expected and must be handled explicitly.
@@ -746,8 +791,13 @@ q / Esc      close
 ```
 
 The task details view also supports `c` (all details), `t` (title), `d` (description), `p` (agent
-prompt), `r` (repository), `b` (branch), `w` (worktree), and `s` (workspace) to copy content to
-the clipboard.
+prompt), `r` (repository), `i` (image paths), `b` (branch), `w` (worktree), and `s` (workspace) to
+copy content to the clipboard.
+
+In the new-task and edit-task forms, `Tab` moves through title, description, images, and harness.
+While the images field is focused, `Enter` attaches the typed path or URL, `ctrl+v` attaches a
+clipboard image (or pastes clipboard text into the field), `ctrl+o` opens the system file picker,
+and `ctrl+x` removes the last attached image. `ctrl+s` saves and `Esc` cancels.
 
 `/` opens the task search dialog (`src/ui/task-search.ts`, opaque background). It is a case- and
 accent-insensitive fuzzy match over task id, title, and project name; every space-separated term

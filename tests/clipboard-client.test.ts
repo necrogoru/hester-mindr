@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   clipboardCommands,
+  clipboardReadCommands,
   SystemClipboardClient,
 } from "../src/infrastructure/clipboard/clipboard-client.ts"
 
@@ -22,6 +23,20 @@ describe("clipboardCommands", () => {
   })
 })
 
+describe("clipboardReadCommands", () => {
+  test("uses pbpaste on macOS", () => {
+    expect(clipboardReadCommands("darwin")).toEqual([["pbpaste"]])
+  })
+
+  test("provides Linux read fallbacks", () => {
+    expect(clipboardReadCommands("linux")).toEqual([
+      ["wl-paste", "--no-newline"],
+      ["xclip", "-selection", "clipboard", "-o"],
+      ["xsel", "--clipboard", "--output"],
+    ])
+  })
+})
+
 describe("SystemClipboardClient", () => {
   test("tries commands until one succeeds", async () => {
     const calls: Array<{ command: string[]; text: string }> = []
@@ -40,5 +55,25 @@ describe("SystemClipboardClient", () => {
   test("returns false when no clipboard command is available", async () => {
     const client = new SystemClipboardClient("freebsd", async () => true)
     expect(await client.copy("text")).toBe(false)
+  })
+
+  test("reads clipboard text through the first working command", async () => {
+    const calls: string[][] = []
+    const client = new SystemClipboardClient(
+      "linux",
+      async () => false,
+      async (command) => {
+        calls.push(command)
+        return command[0] === "xclip" ? "/tmp/shot.png" : undefined
+      },
+    )
+
+    expect(await client.readText()).toBe("/tmp/shot.png")
+    expect(calls.map((command) => command[0])).toEqual(["wl-paste", "xclip"])
+  })
+
+  test("returns undefined when the clipboard has no readable text", async () => {
+    const client = new SystemClipboardClient("linux", async () => false, async () => undefined)
+    expect(await client.readText()).toBeUndefined()
   })
 })
