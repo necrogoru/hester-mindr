@@ -12,6 +12,7 @@ import { TaskService } from "../src/app/task-service.ts"
 import type { AgentStatus } from "../src/domain/agent.ts"
 import type { ExecutionStatus, TaskExecution } from "../src/domain/execution.ts"
 import type { TaskStatus } from "../src/domain/task.ts"
+import type { TaskImage } from "../src/domain/task-image.ts"
 import type { AppConfig } from "../src/config/config.ts"
 import { NullLogger } from "../src/infrastructure/logging/logger.ts"
 import {
@@ -181,6 +182,31 @@ describe("ExecutionService.start", () => {
     const storedTask = h.repository.getTask("/repo", task.id)
     expect(storedTask?.status).toBe("in_progress")
     expect(storedTask?.activeExecutionId).toBe("exec-000001")
+  })
+
+  test("includes attached image paths in the agent prompt", async () => {
+    const h = createHarness()
+    const image: TaskImage = {
+      id: "image-1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+      path: "/state/attachments/repo/TASK-001/shot.png",
+      source: "clipboard",
+      addedAt: FIXED_ISO,
+    }
+    const task = await h.taskService.createTask(
+      "/repo",
+      { title: "With image", description: "See the screenshot." },
+      { images: [image] },
+    )
+
+    await h.service.start(task.id)
+
+    const prompt = h.agents.promptCalls[0]?.prompt
+    expect(prompt).toContain("Attached images:")
+    expect(prompt).toContain(image.path)
+    expect(prompt).toContain("image/png, 1024 bytes")
   })
 
   test("retries agent start once after Herdr confirms no agent was launched", async () => {
