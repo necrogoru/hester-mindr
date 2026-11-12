@@ -35,6 +35,10 @@ export class TaskService {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
+  refresh(): Promise<void> {
+    return this.repository.load()
+  }
+
   listTasks(): Task[] {
     return this.repository.listTasks()
   }
@@ -127,7 +131,8 @@ export class TaskService {
         `Task ${id} has an active execution. Stop the agent before deleting it.`,
       )
     }
-    await this.repository.deleteTask(repository, id)
+    if (this.repository.deleteTaskIfInactive) await this.repository.deleteTaskIfInactive(repository, id)
+    else await this.repository.deleteTask(repository, id)
   }
 
   async markDone(repository: string, id: string): Promise<Task> {

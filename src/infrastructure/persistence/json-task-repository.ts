@@ -14,6 +14,8 @@ import { DEFAULT_AGENT_KIND, isAgentKind, type AgentKind } from "../../domain/ag
 import type { ResumableTaskStatus, Task, TaskStatus } from "../../domain/task.ts"
 import type { TaskImage, TaskImageSource } from "../../domain/task-image.ts"
 import type { Project } from "../../domain/project.ts"
+import { mergeTaskUpdate } from "./merge-task-update.ts"
+import { deleteInactiveTask } from "./delete-inactive-task.ts"
 import {
   ACTIVE_EXECUTION_STATUSES,
   type TaskExecution,
@@ -74,6 +76,8 @@ export interface TaskRepository {
   upsertExecution(execution: TaskExecution): Promise<void>
 
   deleteTask(repository: string, id: string): Promise<void>
+
+  deleteTaskIfInactive?(repository: string, id: string): Promise<void>
 }
 
 function createEmptyState(): PersistedState {
@@ -326,20 +330,32 @@ export class JsonTaskRepository implements TaskRepository {
   }
 
   async upsertTask(task: Task): Promise<void> {
+    const known = this.getTask(task.repository, task.id)
     await this.mutate((state) => {
       const index = state.tasks.findIndex(
         (candidate) => candidate.repository === task.repository && candidate.id === task.id,
       )
+      if ((index === -1) !== (known === undefined)) {
+        throw new Error(`Task ${task.id} changed in another process; refresh and retry.`)
+      }
       if (index === -1) state.tasks.push(cloneTask(task))
-      else state.tasks[index] = cloneTask(task)
+      else {
+        const current = state.tasks[index]
+        if (!current || !known) throw new Error(`Task ${task.id} changed in another process; refresh and retry.`)
+        state.tasks[index] = cloneTask(mergeTaskUpdate(known, current, task))
+      }
     })
   }
 
   async upsertExecution(execution: TaskExecution): Promise<void> {
+    const taskWasPresent = this.getTask(execution.repository, execution.taskId) !== undefined
     await this.mutate((state) => {
       const index = state.executions.findIndex(
         (candidate) => candidate.id === execution.id,
       )
+      if (index === -1 && taskWasPresent && !state.tasks.some((task) => task.repository === execution.repository && task.id === execution.taskId)) {
+        throw new Error(`Task ${execution.taskId} changed in another process; refresh and retry.`)
+      }
       if (index === -1) state.executions.push(cloneExecution(execution))
       else state.executions[index] = cloneExecution(execution)
     })
@@ -352,6 +368,10 @@ export class JsonTaskRepository implements TaskRepository {
       )
       if (index !== -1) state.tasks.splice(index, 1)
     })
+  }
+
+  async deleteTaskIfInactive(repository: string, id: string): Promise<void> {
+    await this.mutate((state) => deleteInactiveTask(state, repository, id))
   }
 
   private mostRecent(
@@ -387,13 +407,18 @@ export class JsonTaskRepository implements TaskRepository {
     return parseState(parsed, this.file)
   }
 
-  private async mutate(change: (state: PersistedState) => void): Promise<void> {
-    await this.withFileLock(() => {
+  async transaction<T>(change: (state: PersistedState) => T): Promise<T> {
+    return this.withFileLock(() => {
       const latest = this.readState()
-      change(latest)
+      const result = change(latest)
       this.state = latest
       this.persist()
+      return result
     })
+  }
+
+  private async mutate(change: (state: PersistedState) => void): Promise<void> {
+    await this.transaction(change)
   }
 
   private async withFileLock<T>(operation: () => T | Promise<T>): Promise<T> {

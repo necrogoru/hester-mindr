@@ -6,13 +6,17 @@
   "module": "src/index.ts",
   "scripts": {
     "start": "bun run src/index.ts",
+    "mcp": "bun run src/mcp/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
   "dependencies": {
-    "@opentui/core": "^0.4.3"
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@opentui/core": "^0.4.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
     "@types/bun": "latest",
     "typescript": "^5.7.0"
   }

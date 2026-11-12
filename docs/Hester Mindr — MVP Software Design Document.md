@@ -34,6 +34,13 @@ Testing:
 
 No frontend framework, server, database, or web application is required.
 
+An optional local MCP stdio server exposes task operations to coding harnesses. It resolves the
+current working directory to one registered Git project and does not accept project overrides.
+Its task operations use the JSON store's cross-process lock for atomic decisions. Unlike the
+dashboard's `D` action, MCP completion may mark a task done while an execution remains active;
+the response advises ending the harness without stopping it. Subsequent execution updates must
+preserve the completed status. The dashboard reloads shared state during its periodic refresh.
+
 ## 2. Architecture
 
 Use a layered architecture:

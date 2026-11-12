@@ -67,6 +67,49 @@ bun install
 bun run src/index.ts
 ```
 
+## MCP for coding agents
+
+The local MCP server exposes `list_tasks`, `get_task`, `create_task`, `update_task`,
+`delete_task`, and `mark_task_done` over stdio. Install this checkout's dependencies with
+`bun install`, then register the target project in Hester Mindr before connecting. The server uses
+the Git project containing its working directory, including linked worktrees; it refuses to start
+outside a registered project. No tool accepts a project override.
+
+Replace `/absolute/path/to/hester-mindr` below with the installed checkout. The server process must
+start in the project being managed, not in the Hester Mindr checkout. Do not pool one connection
+across projects. Task deletion requires no active execution and cleans up attachments on a
+best-effort basis. Marking done succeeds even while a harness is active, reports that the harness
+should be ended, and does not stop it; the dashboard's `D` key still blocks active executions.
+
+For OpenCode V2, add this to the project's `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": { "servers": { "hester-mindr": {
+    "type": "local", "command": ["bun", "run", "/absolute/path/to/hester-mindr/src/mcp/index.ts"]
+  } } }
+}
+```
+
+For Claude Code, from the project directory:
+
+```sh
+claude mcp add --transport stdio hester-mindr -- bun run /absolute/path/to/hester-mindr/src/mcp/index.ts
+```
+
+For Codex, add this to the trusted project's `.codex/config.toml`:
+
+```toml
+[mcp_servers.hester-mindr]
+command = "bun"
+args = ["run", "/absolute/path/to/hester-mindr/src/mcp/index.ts"]
+```
+
+Claude Code and Codex must start the server with the current project as its working directory.
+Configure their server working directory explicitly if your host does not inherit it. Treat MCP
+write tools as access to your local task data and review the harness's tool-approval settings.
+
 ## Configuration
 
 Configuration lives at `$HERDR_PLUGIN_CONFIG_DIR/config.json`, or

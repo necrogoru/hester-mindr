@@ -93,6 +93,7 @@ export class HesterMindrApp {
     const board = this.board
     if (!board) return
     try {
+      await this.services.taskService.refresh()
       const [, availability] = await Promise.all([
         this.services.executionService.refreshAll(),
         this.services.projectService.getProjectAvailability(),
