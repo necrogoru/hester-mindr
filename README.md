@@ -1,3 +1,5 @@
+<img width="80" height="80" alt="image_22d8117da001E41pXkf4vnKHyu" src="https://github.com/user-attachments/assets/6f61e6a8-74bb-4a35-a631-f23e28fdc006" />
+
 # Hester Mindr
 
 A Herdr plugin: a global, keyboard-first terminal dashboard for tasks across local Git projects.
