@@ -1,4 +1,4 @@
-<img width="80" height="80" alt="image_22d8117da001E41pXkf4vnKHyu" src="https://github.com/user-attachments/assets/6f61e6a8-74bb-4a35-a631-f23e28fdc006" />
+<img width="80" height="80" alt="image_22d8117da001E41pXkf4vnKHyu" src="https://github.com/user-attachments/assets/7d9bbada-5ca2-44fb-ad0f-029231521e97" />
 
 # Hester Mindr
 
