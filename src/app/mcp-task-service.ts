@@ -93,5 +93,5 @@ function validate(input: TaskInput): TaskInput {
   const title = input.title.trim()
   if (!title) throw new TaskValidationError("A task title is required.")
   if (input.harness !== undefined && !isAgentKind(input.harness)) throw new TaskValidationError(`Unknown harness "${input.harness}".`)
-  return { title, description: input.description.trim(), harness: input.harness }
+  return { title, description: input.description, harness: input.harness }
 }

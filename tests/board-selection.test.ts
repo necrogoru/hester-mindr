@@ -143,6 +143,55 @@ describe("board selection", () => {
     destroyRenderer = undefined
   })
 
+  test("navigates to an empty project and keeps its focus on refresh", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const services = await seededServices(1)
+    await services.repository.upsertProject({
+      repository: "/repos/zoo", name: "zoo", baseBranch: "main", createdAt: FIXED_ISO,
+    })
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+
+    await setup.mockInput.pressKey(KeyCodes.ARROW_DOWN)
+    await setup.flush()
+    expect(setup.captureCharFrame()).toMatch(/>\s+No tasks match the filters/)
+    board.refresh()
+    await setup.flush()
+    expect(setup.captureCharFrame()).toMatch(/>\s+No tasks match the filters/)
+
+    await setup.mockInput.pressKey(KeyCodes.ARROW_UP)
+    await setup.flush()
+    expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
+  })
+
+  test("copies text selected with the mouse when the drag ends", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    destroyRenderer = () => setup.renderer.destroy()
+    const services = await seededServices(1)
+    const copied: string[] = []
+    const board = new Board({
+      renderer: setup.renderer, ...services,
+      clipboard: { copy: async (text) => { copied.push(text); return true } },
+      onQuit: () => {},
+    })
+    setup.renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    const lines = setup.captureCharFrame().split("\n")
+    const y = lines.findIndex((line) => line.includes("Task 1"))
+    const x = lines[y]?.indexOf("Task 1") ?? -1
+    expect(x).toBeGreaterThan(0)
+    await setup.mockMouse.click(x, y)
+    expect(copied).toEqual([])
+    await setup.mockMouse.drag(x, y, x + 6, y)
+    await setup.flush()
+    expect(copied).toEqual(["Task 1"])
+  })
+
   test("gg jumps to the first task and G jumps to the last", async () => {
     const setup = await createTestRenderer({ width: 90, height: 24 })
     const { renderer } = setup
@@ -181,6 +230,8 @@ describe("board selection", () => {
     await setup.flush()
     expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
 
+    await setup.mockInput.pressKeys(["f", "a", "q"])
+    await setup.flush()
     await setup.mockInput.pressKeys([
       KeyCodes.ARROW_DOWN,
       KeyCodes.ARROW_DOWN,
@@ -221,7 +272,7 @@ describe("board selection", () => {
 
     let frame = setup.captureCharFrame()
     expect(frame).toContain("[x] Pending")
-    expect(frame).toContain("[x] Done")
+    expect(frame).toContain("[ ] Done")
     expect(frame).toContain("api")
     expect(frame).toContain("shop")
 
@@ -234,6 +285,16 @@ describe("board selection", () => {
     expect(dialog.backgroundColor.toInts()).toEqual([40, 42, 54, 255])
 
     // Status order is Pending, In Progress, On Hold, Cancelled, Done.
+    await setup.mockInput.pressKeys(Array.from({ length: 4 }, () => KeyCodes.ARROW_DOWN))
+    await setup.mockInput.pressKey(" ")
+    await setup.flush()
+    expect(setup.captureCharFrame()).toContain("[x] Done")
+    await setup.mockInput.pressKey("q")
+    await setup.waitFor(() => setup.captureCharFrame().includes("TASK-004"))
+    expect(setup.captureCharFrame()).toContain("TASK-002")
+
+    await setup.mockInput.pressKey("f")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Filters"))
     await setup.mockInput.pressKeys(Array.from({ length: 4 }, () => KeyCodes.ARROW_DOWN))
     await setup.mockInput.pressKey(" ")
     await setup.flush()
@@ -268,7 +329,7 @@ describe("board selection", () => {
     expect(frame).not.toContain("api  /repos/api")
   })
 
-  test("marking done sends the task to the end and keeps the cursor on the next task", async () => {
+  test("marking done hides the task and keeps the cursor on the next task", async () => {
     const setup = await createTestRenderer({ width: 90, height: 24 })
     const { renderer } = setup
     destroyRenderer = () => renderer.destroy()
@@ -287,7 +348,7 @@ describe("board selection", () => {
 
     const frame = setup.captureCharFrame()
     expect(listedTaskIds(frame, "○")).toEqual(["TASK-001", "TASK-002", "TASK-004"])
-    expect(listedTaskIds(frame, "✓")).toEqual(["TASK-003"])
+    expect(listedTaskIds(frame, "✓")).toEqual([])
     expect(selectedTaskId(frame)).toBe("TASK-004")
   })
 
@@ -309,8 +370,6 @@ describe("board selection", () => {
     expect(selectedTaskId(setup.captureCharFrame())).toBe("TASK-001")
 
     await setup.mockInput.pressKey("n")
-    await setup.waitFor(() => setup.captureCharFrame().includes("Choose a registered project"))
-    await setup.mockInput.pressKey(KeyCodes.RETURN)
     await setup.waitFor(() => setup.captureCharFrame().includes("Title"))
     await setup.flush()
 
@@ -324,6 +383,64 @@ describe("board selection", () => {
     expect(frame).toContain("Created TASK-003 with Claude. Press s to start it.")
     expect(selectedTaskId(frame)).toBe("TASK-003")
     expect(services.git.createWorktreeCalls).toHaveLength(0)
+  })
+
+  test("creates a task in the selected empty project", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const services = await seededServices(1)
+    await services.repository.upsertProject({
+      repository: "/repos/zoo", name: "zoo", baseBranch: "main", createdAt: FIXED_ISO,
+    })
+    services.git.resolveRepositoryRootResult = "/repos/zoo"
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    await setup.mockInput.pressKey(KeyCodes.ARROW_DOWN)
+    await setup.mockInput.pressKey("n")
+    await setup.waitFor(() => setup.captureCharFrame().includes("New Task · zoo"))
+    await setup.mockInput.typeText("Zoo task")
+    await setup.mockInput.pressKey("s", { ctrl: true })
+    await setup.waitFor(() => setup.captureCharFrame().includes("Zoo task"))
+    expect(services.taskService.listTasks().find((task) => task.title === "Zoo task")?.repository).toBe("/repos/zoo")
+  })
+
+  test("registers a project with uppercase N without creating a task", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    const { renderer } = setup
+    destroyRenderer = () => renderer.destroy()
+    const services = await seededServices(0)
+    services.git.resolveRepositoryRootResult = "/repos/zoo"
+    const board = new Board({ renderer, ...services, onQuit: () => {} })
+    renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    await setup.mockInput.pressKey("N")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Repository directory"))
+    await setup.mockInput.typeText("/repos/zoo")
+    await setup.mockInput.pressKey(KeyCodes.RETURN)
+    await setup.waitFor(() => setup.captureCharFrame().includes("zoo  /repos/zoo"))
+    expect(services.projectService.getProject("/repos/zoo")).toBeDefined()
+    expect(services.taskService.listTasks()).toHaveLength(0)
+  })
+
+  test("rejects an invalid project path without creating a project", async () => {
+    const setup = await createTestRenderer({ width: 90, height: 24 })
+    destroyRenderer = () => setup.renderer.destroy()
+    const services = await seededServices(0)
+    services.git.resolveRepositoryRootResult = undefined
+    const board = new Board({ renderer: setup.renderer, ...services, onQuit: () => {} })
+    setup.renderer.root.add(board)
+    board.refresh()
+    await setup.flush()
+    await setup.mockInput.pressKey("N")
+    await setup.waitFor(() => setup.captureCharFrame().includes("Repository directory"))
+    await setup.mockInput.typeText("/not-a-repo")
+    await setup.mockInput.pressKey(KeyCodes.RETURN)
+    await setup.waitFor(() => setup.captureCharFrame().includes("is not inside a Git repository"))
+    expect(services.projectService.listProjects()).toHaveLength(1)
   })
 
   test("starts the selected task only with s, using the harness recorded on it", async () => {

@@ -8,6 +8,7 @@ import type { BranchDiffStat } from "../domain/diff-stat.ts"
 import type { ProjectService } from "../app/project-service.ts"
 import type { TaskService } from "../app/task-service.ts"
 import type { DiffStatService } from "../app/diff-stat-service.ts"
+import { BoardSelection } from "./board-selection.ts"
 import {
   DIFF_BLOCK_COUNT,
   diffBlocks,
@@ -18,7 +19,6 @@ import {
 import {
   isRepositoryVisible,
   isTaskVisible,
-  NO_TASK_FILTER,
   type FilterProject,
   type TaskFilter,
 } from "./task-filter.ts"
@@ -171,11 +171,11 @@ function diffWidth(columns: TaskColumns): number {
 export class TaskListView {
   private groups: ProjectTaskGroup[] = []
   private rows: TaskRow[] = []
-  private selectedIndex = 0
+  private readonly selection = new BoardSelection()
   private availability = new Map<string, boolean>()
   private width: number | undefined
   private animationFrame = 0
-  private filter: TaskFilter = NO_TASK_FILTER
+  private filter: TaskFilter = { hiddenStatuses: new Set(["done"]), hiddenRepositories: new Set() }
   private filterProjects: readonly FilterProject[] = []
   private naturalColumns: TaskColumns = {
     id: HEADERS.id.length,
@@ -196,7 +196,6 @@ export class TaskListView {
 
   refresh(availability?: ReadonlyMap<string, boolean>, selection?: RefreshSelection): void {
     if (availability) this.availability = new Map(availability)
-    const previousKey = this.getSelectedRow()?.key
     const tasks = this.taskService.listTasks()
     const projects = this.projectService.listProjects()
     const projectByRepository = new Map(projects.map((project) => [project.repository, project]))
@@ -241,13 +240,7 @@ export class TaskListView {
       })
     this.rows = this.groups.flatMap((group) => group.rows)
     this.naturalColumns = this.measureColumns()
-    if (selection?.task) {
-      this.selectByKey(taskKey(selection.task.repository, selection.task.id))
-    } else if (selection?.index !== undefined) {
-      this.selectIndex(selection.index)
-    } else {
-      this.selectByKey(previousKey)
-    }
+    this.selection.refresh(this.groups, selection?.task && taskKey(selection.task.repository, selection.task.id), selection?.index)
   }
 
   /** Replaces the filter used by the next refresh. */
@@ -290,42 +283,36 @@ export class TaskListView {
   }
 
   getSelectedIndex(): number {
-    return this.selectedIndex
+    return this.selection.selectedIndex
   }
 
   getSelectedRow(): TaskRow | undefined {
-    return this.rows[this.selectedIndex]
+    return this.selection.selected?.row
   }
+
+  getSelectedRepository(): string | undefined { return this.selection.selected?.repository }
+  getSelectionCount(): number { return this.selection.count }
 
   getSelectedTask(): Task | undefined {
     return this.getSelectedRow()?.task
   }
 
   move(delta: number): boolean {
-    return this.selectIndex(this.selectedIndex + delta)
+    return this.selectIndex(this.selection.selectedIndex + delta)
   }
 
   /** Moves the selection to `index`, clamped to the rows on the board. */
   selectIndex(index: number): boolean {
-    if (this.rows.length === 0) return false
-    const next = Math.min(this.rows.length - 1, Math.max(0, Math.floor(index)))
-    if (next === this.selectedIndex) return false
-    this.selectedIndex = next
-    return true
+    return this.selection.select(index)
   }
 
   /** Moves the selection to the first row of the project group that owns the cursor. */
   selectProjectStart(): boolean {
-    const selected = this.getSelectedRow()
-    if (!selected) return false
-    const group = this.groups.find((candidate) => candidate.rows.includes(selected))
-    const first = group?.rows[0]
-    if (!first) return false
-    return this.selectIndex(this.rows.indexOf(first))
+    return this.selection.selectProjectStart()
   }
 
   isSelected(row: TaskRow): boolean {
-    return this.rows[this.selectedIndex] === row
+    return this.getSelectedRow() === row
   }
 
   /** Column widths shared by every row and the column header. */
@@ -368,9 +355,9 @@ export class TaskListView {
     return new StyledText(chunks)
   }
 
-  emptyProjectLine(): string {
+  emptyProjectLine(repository?: string): string {
     const reason = this.filter.hiddenStatuses.size > 0 ? "No tasks match the filters" : "No tasks"
-    return `${" ".repeat(ROW_PREFIX_WIDTH)}${reason}`
+    return `${repository !== undefined && this.getSelectedRepository() === repository ? "  > " : " ".repeat(ROW_PREFIX_WIDTH)}${reason}`
   }
 
   renderableId(row: TaskRow): string {
@@ -384,7 +371,7 @@ export class TaskListView {
         .join("\n")}`,
     )
     const filter = `${[...this.filter.hiddenStatuses].sort().join(",")}|${[...this.filter.hiddenRepositories].sort().join(",")}`
-    return `${this.selectedIndex}:${String(this.width)}:${filter}\n${groups.join("\n")}`
+    return `${this.selection.selectedIndex}:${String(this.width)}:${filter}\n${groups.join("\n")}`
   }
 
   private measureColumns(): TaskColumns {
@@ -462,16 +449,6 @@ export class TaskListView {
     return [chunk(text.trimEnd(), { fg: MUTED_COLOR, bold: true })]
   }
 
-  private selectByKey(key: string | undefined): void {
-    if (key !== undefined) {
-      const index = this.rows.findIndex((row) => row.key === key)
-      if (index >= 0) {
-        this.selectedIndex = index
-        return
-      }
-    }
-    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.rows.length - 1))
-  }
 }
 
 function diffChunks(stat: BranchDiffStat, columns: TaskColumns): TextChunk[] {

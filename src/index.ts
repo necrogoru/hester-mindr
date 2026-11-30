@@ -30,6 +30,8 @@ import { TaskImageService } from "./app/task-image-service.ts"
 import { resolveSessionRepository } from "./app/repository-resolver.ts"
 import { resolvePluginRepositoryContext } from "./app/herdr-plugin-context.ts"
 import { HesterMindrApp } from "./ui/app.ts"
+import { SystemProcessTable } from "./infrastructure/processes/process-table.ts"
+import { SystemWorktreeProcessReaper } from "./infrastructure/processes/worktree-process-reaper.ts"
 
 function fail(error: unknown): never {
   const message = error instanceof Error ? error.message : String(error)
@@ -102,7 +104,12 @@ async function main(): Promise<void> {
     picker: new SystemImageFilePicker(),
     downloader: new HttpImageDownloader(),
   })
-  const taskWorkflowService = new TaskWorkflowService(taskService, executionService, imageService)
+  const taskWorkflowService = new TaskWorkflowService(
+    taskService,
+    executionService,
+    imageService,
+    new SystemWorktreeProcessReaper(new SystemProcessTable()),
+  )
   const diffStatService = new DiffStatService({ repository, git, config, logger })
 
   await new HesterMindrApp({

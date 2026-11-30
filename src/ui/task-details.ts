@@ -1,6 +1,8 @@
 import {
   BoxRenderable,
+  MarkdownRenderable,
   ScrollBoxRenderable,
+  SyntaxStyle,
   TextRenderable,
   type CliRenderer,
   type KeyEvent,
@@ -12,7 +14,7 @@ import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-clie
 import {
   buildCopyOptions,
   copyOptionForKey,
-  formatTaskDetails,
+  formatTaskDetailsSections,
   type CopyOption,
 } from "./task-content.ts"
 
@@ -20,7 +22,17 @@ export class TaskDetailsDialog extends BoxRenderable {
   private readonly renderer: CliRenderer
   private readonly clipboard: ClipboardClient
   private readonly scroll: ScrollBoxRenderable
-  private readonly content: TextRenderable
+  private readonly summary: TextRenderable
+  private readonly description: MarkdownRenderable
+  private readonly metadata: TextRenderable
+  private readonly markdownStyle = SyntaxStyle.fromStyles({
+    "markup.heading": { fg: "#89b4fa", bold: true },
+    "markup.strong": { bold: true },
+    "markup.italic": { italic: true },
+    "markup.raw": { fg: "#a6e3a1" },
+    "markup.link.label": { fg: "#89b4fa", underline: true },
+    "markup.link.url": { fg: "#89b4fa" },
+  })
   private readonly status: TextRenderable
   private readonly hint: TextRenderable
   private options: CopyOption[] = []
@@ -53,14 +65,27 @@ export class TaskDetailsDialog extends BoxRenderable {
       scrollY: true,
       scrollX: false,
       viewportCulling: false,
+      contentOptions: { flexDirection: "column" },
     })
-    this.content = new TextRenderable(renderer, {
+    this.summary = new TextRenderable(renderer, {
       id: "task-details-content",
-      content: "",
       width: "100%",
       wrapMode: "word",
     })
-    this.scroll.add(this.content)
+    this.description = new MarkdownRenderable(renderer, {
+      id: "task-details-description",
+      width: "100%",
+      syntaxStyle: this.markdownStyle,
+    })
+    this.metadata = new TextRenderable(renderer, {
+      id: "task-details-metadata",
+      width: "100%",
+      wrapMode: "word",
+      marginTop: 1,
+    })
+    this.scroll.add(this.summary)
+    this.scroll.add(this.description)
+    this.scroll.add(this.metadata)
     this.add(this.scroll)
     this.status = new TextRenderable(renderer, {
       id: "task-details-status",
@@ -77,7 +102,10 @@ export class TaskDetailsDialog extends BoxRenderable {
   }
 
   open(task: Task, execution: TaskExecution | undefined, diff?: BranchDiffStat): void {
-    this.content.content = formatTaskDetails(task, execution, diff)
+    const { summary, metadata } = formatTaskDetailsSections(task, execution, diff)
+    this.summary.content = summary
+    this.description.content = task.description
+    this.metadata.content = metadata
     this.options = buildCopyOptions(task, execution, diff)
     this.status.content = ""
     this.hint.content = `↑↓ scroll · ${this.options.map((option) => `${option.key} ${option.label}`).join(" · ")} · Esc close`
@@ -87,6 +115,11 @@ export class TaskDetailsDialog extends BoxRenderable {
 
   close(): void {
     this.visible = false
+  }
+
+  protected override destroySelf(): void {
+    this.markdownStyle.destroy()
+    super.destroySelf()
   }
 
   handleKey(key: KeyEvent): boolean {

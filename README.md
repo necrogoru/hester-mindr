@@ -50,8 +50,9 @@ description = "Create a task for the current project"
 
 The actions are globally available. The dedicated New Task action uses the repository containing its
 invoking pane when Herdr supplies one; otherwise it asks you to choose a registered project or enter
-a repository path. From the dashboard, `n` always opens the project picker and never inherits the
-repository where the dashboard was opened. You can also open the dashboard pane directly:
+a repository path. In the dashboard, `n` creates a task in the selected project and `N` registers
+another Git repository. Empty project rows can be selected with the navigation keys. You can also
+open the dashboard pane directly:
 
 ```sh
 herdr plugin pane open --plugin hester-mindr --entrypoint board --cwd /path/to/hester-mindr
@@ -155,17 +156,20 @@ go       first task of the project under the cursor
 f        filters: statuses and projects (checked means visible)
 Enter    open task/workspace, recreating a closed workspace when its worktree remains available
 v        view full task content
-n        new task (choose project)
+n        new task in the selected project
+N        register a project
 e        edit task
 s        start/retry a pending task or In Progress task with no active execution
 h        place on hold / release hold (does not stop the agent)
 c        cancel (stops agent and safely removes task worktree)
 d        delete task (not while active, with confirmation; any worktree and branch are kept)
-D        mark done (the row moves to the end of its group and the cursor stays put)
+D        mark done (hidden by default; enable Done in filters to show it)
 r        refresh
 ?        help
 q / Esc  quit
 ```
+
+Mouse-selected text is copied to the clipboard when selection ends.
 
 The `/` search is a case- and accent-insensitive fuzzy match over task id, title, and project
 name. Every space-separated term must match, and results show the most recently updated tasks
@@ -177,6 +181,9 @@ A checked row is visible, so unchecking a status or a project hides it immediate
 `Space`/`Enter` toggles, `a` shows everything again, and `Esc`/`q` closes. The header shows
 `[filtered: N of M tasks]` while a filter is active, the status line reports each change, and
 filters live only for the current session.
+
+Write Markdown in the Description field when creating or editing a task. Press `v` on the board
+to see the formatted description, or press `d` inside View to copy its Markdown source.
 
 Inside the task details view:
 

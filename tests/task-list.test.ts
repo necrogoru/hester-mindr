@@ -55,6 +55,7 @@ async function boardView(repositoryPath: string, seeds: readonly SeedTask[]) {
     if (seed.run) await repository.upsertExecution(execution(repositoryPath, seed.id, seed.run))
   }
   const view = new TaskListView(taskService, projectService, diffStatService, HOME)
+  view.setFilter(NO_TASK_FILTER)
   return { view, git, repository, taskService, diffStatService }
 }
 
@@ -93,6 +94,7 @@ async function twoProjectView() {
     })
   }
   const view = new TaskListView(taskService, projectService, undefined, HOME)
+  view.setFilter(NO_TASK_FILTER)
   return { view, repository }
 }
 

@@ -61,6 +61,17 @@ describe("TaskFormDialog", () => {
     expect(dialog.backgroundColor.a).toBe(1)
   })
 
+  test("saves Markdown with its indentation and line breaks intact", async () => {
+    const { setup, dialog, result } = await openForm()
+    const markdown = "    bun test\n\n## Steps\n\n- Run **all** checks\n"
+
+    dialog.handleKey({ name: "tab" } as KeyEvent)
+    await setup.mockInput.pasteBracketedText(markdown)
+    dialog.handleKey({ ctrl: true, name: "s" } as KeyEvent)
+
+    expect((await result)?.description).toBe(markdown)
+  })
+
   test("reaches the harness with Tab, cycles it with the arrows, and returns the choice", async () => {
     const { setup, dialog, result } = await openForm("codex")
 

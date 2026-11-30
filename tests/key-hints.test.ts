@@ -4,7 +4,7 @@ import { BOARD_KEY_HINTS, keyHintsText, packKeyHints, styledKeyHints } from "../
 describe("key hints", () => {
   test("keeps every board hint on one line when the width allows", () => {
     expect(keyHintsText(BOARD_KEY_HINTS, 200)).toBe(
-      "↑↓ Navigate  gg Top  G Bottom  go Project Top  / Search  f Filters  Enter Open  v View  n New Task  s Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit",
+      "↑↓ Navigate  gg Top  G Bottom  go Project Top  / Search  f Filters  Enter Open  v View  n/N Task/Project  s Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit",
     )
   })
 
@@ -12,7 +12,8 @@ describe("key hints", () => {
     const text = keyHintsText(BOARD_KEY_HINTS, 86)
     expect(text).toBe(
       "↑↓ Navigate  gg Top  G Bottom  go Project Top  / Search  f Filters  Enter Open  v View\n" +
-        "n New Task  s Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help  q Quit",
+        "n/N Task/Project  s Start  h Hold  c Cancel  d Delete  D Done  r Refresh  ? Help\n" +
+        "q Quit",
     )
     for (const line of text.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(86)
   })

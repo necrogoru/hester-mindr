@@ -30,6 +30,7 @@ import { ConfirmationDialog } from "./confirmation-dialog.ts"
 import { BOARD_KEY_HINTS, styledKeyHints } from "./key-hints.ts"
 import { isExecutionStatusAnimated } from "./execution-status.ts"
 import type { ClipboardClient } from "../infrastructure/clipboard/clipboard-client.ts"
+import { copySelections } from "./selection-copy.ts"
 
 export interface BoardOptions {
   renderer: CliRenderer
@@ -60,6 +61,7 @@ const HELP_TEXT = [
   "Enter    open task or workspace",
   "v        view full task content",
   "n        new task",
+  "N        new project",
   "e        edit task",
   "s        start task",
   "h        hold / release task",
@@ -112,6 +114,7 @@ export class Board extends BoxRenderable {
   private readonly keyListener: (key: KeyEvent) => void
   private readonly resizeListener: () => void
   private readonly frameListener: () => void
+  private readonly stopCopyingSelections: () => void
   private readonly rowRenderables = new Map<string, TextRenderable>()
   private modal: Modal = null
   private signature = ""
@@ -133,6 +136,7 @@ export class Board extends BoxRenderable {
     })
 
     this.renderer = options.renderer
+    this.stopCopyingSelections = copySelections(options.renderer, options.clipboard)
     this.taskService = options.taskService
     this.taskWorkflowService = options.taskWorkflowService
     this.executionService = options.executionService
@@ -273,6 +277,7 @@ export class Board extends BoxRenderable {
   }
 
   override destroy(): void {
+    this.stopCopyingSelections()
     this.stopAnimationTimer()
     this.renderer.keyInput.off("keypress", this.keyListener)
     this.renderer.off(CliRenderEvents.RESIZE, this.resizeListener)
@@ -340,7 +345,7 @@ export class Board extends BoxRenderable {
         this.sections.add(
           new TextRenderable(this.renderer, {
             id: `project-empty-${index}`,
-            content: this.view.emptyProjectLine(),
+            content: this.view.emptyProjectLine(group.repository),
             fg: "#888888",
           }),
         )
@@ -351,7 +356,7 @@ export class Board extends BoxRenderable {
     }
 
     const selected = this.view.getSelectedRow()
-    this.pendingScrollId = selected ? this.view.renderableId(selected) : null
+    this.pendingScrollId = selected ? this.view.renderableId(selected) : `project-empty-${this.view.getProjectGroups().findIndex((group) => group.repository === this.view.getSelectedRepository())}`
     this.syncAnimationTimer()
     this.renderer.requestRender()
   }
@@ -512,7 +517,9 @@ export class Board extends BoxRenderable {
           this.openFilters()
           break
         case "n":
-          this.formFlow.beginNewTask("dashboard")
+        case "N":
+          if (key.shift || key.name === "N") this.formFlow.beginNewProject()
+          else this.formFlow.beginDashboardTask(this.view.getSelectedRepository())
           break
         case "e":
           this.editSelected()
@@ -557,7 +564,7 @@ export class Board extends BoxRenderable {
         if (this.view.selectIndex(0)) this.renderRows()
         break
       case "bottom":
-        if (this.view.selectIndex(this.view.getRows().length - 1)) this.renderRows()
+        if (this.view.selectIndex(this.view.getSelectionCount() - 1)) this.renderRows()
         break
       case "project-top":
         if (this.view.selectProjectStart()) this.renderRows()
@@ -615,7 +622,7 @@ export class Board extends BoxRenderable {
     // Done tasks sort to the end of their group. Keep the cursor at the index it was on so it
     // stays on the next task instead of following the finished one to the bottom.
     const index = this.view.getSelectedIndex()
-    void this.taskService
+    void this.taskWorkflowService
       .markDone(row.task.repository, row.task.id)
       .then(() => {
         this.setStatus(`Marked ${row.task.id} done.`)

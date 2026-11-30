@@ -14,7 +14,7 @@ export const BOARD_KEY_HINTS: readonly KeyHint[] = [
   { key: "f", label: "Filters" },
   { key: "Enter", label: "Open" },
   { key: "v", label: "View" },
-  { key: "n", label: "New Task" },
+  { key: "n/N", label: "Task/Project" },
   { key: "s", label: "Start" },
   { key: "h", label: "Hold" },
   { key: "c", label: "Cancel" },

@@ -696,6 +696,19 @@ the canonical repository root, direct-child worktree path, registered Git worktr
 suffix, and branch before deleting. Keep the branch. If stop or cleanup fails, retain the remaining
 resources and surface the error and worktree path.
 
+### Leftover worktree processes
+
+Agents often detach dev servers, watchers, and pollers that outlive the agent and its workspace.
+After a cancellation confirms the agent stopped, and after a task is marked Done,
+`TaskWorkflowService` asks a `WorktreeProcessCleanup` port to stop them. The system adapter
+(`SystemWorktreeProcessReaper` over `SystemProcessTable`, using `ps` and `lsof` argv) targets only
+processes owned by the current user that are orphaned (parent pid 1) and whose command line
+references the worktree path as a whole path or whose cwd is inside it, plus their descendants. It
+sends SIGTERM, waits up to 3 seconds, then SIGKILL. Processes with a live parent, such as a server
+running in an open pane or an editor language server, are never touched. Cleanup is best effort:
+a failure never blocks cancelling or finishing a task. On Linux, orphans re-parented to a
+subreaper (for example `systemd --user`) instead of pid 1 are not detected.
+
 ## 13. TUI Design
 
 Main board:
@@ -782,7 +795,8 @@ f            filters: statuses and projects, checked rows stay visible
 Enter        open task/workspace; recreate a closed workspace from its existing worktree
 v            view full task content
 
-n            new task (choose project; ignores dashboard launch repository)
+n            new task in the selected project
+N            register a Git repository as a project
 e            edit task
 a            start/retry Pending or In Progress tasks with no active execution
 h            hold/release task
@@ -796,6 +810,9 @@ r            refresh
 ?            help
 q / Esc      close
 ```
+
+The task details view renders the description as Markdown. The new-task and edit-task forms store
+the Markdown source with its whitespace intact. Copying the description gives the original source.
 
 The task details view also supports `c` (all details), `t` (title), `d` (description), `p` (agent
 prompt), `r` (repository), `i` (image paths), `b` (branch), `w` (worktree), and `s` (workspace) to
@@ -816,6 +833,9 @@ and `Esc` cancels without moving.
 Commands unavailable for the current task state should not execute. Herdr also exposes separate
 bindable plugin actions for Dashboard and New Task; example keybindings are documented in the
 README.
+
+The board cursor can focus an empty project row, including when filters hide all its tasks, so a
+task can be created for that project. Completed mouse text selections are copied to the clipboard.
 
 ## 15. Herdr Plugin Manifest
 

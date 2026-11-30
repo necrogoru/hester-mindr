@@ -11,6 +11,7 @@ import type { ProjectPickerDialog } from "./project-picker.ts"
 import type { TaskFormDialog } from "./task-form.ts"
 import { harnessLabel } from "./harness.ts"
 import { repositoryContextForNewTask, type NewTaskSource } from "./new-task-context.ts"
+import { registerProjectFromDialog } from "./project-registration-flow.ts"
 
 type FormModal = "project-picker" | "form" | null
 
@@ -32,6 +33,18 @@ export interface TaskFormFlowDeps {
 /** Runs the new-task and edit-task form flows while the board keeps its own modal and status. */
 export class TaskFormFlow {
   constructor(private readonly deps: TaskFormFlowDeps) {}
+
+  beginDashboardTask(repository: string | undefined): void {
+    if (repository === undefined) {
+      this.deps.setStatus("Select a project before creating a task.")
+      return
+    }
+    void this.openNewTaskForm(repository)
+  }
+
+  beginNewProject(): void {
+    registerProjectFromDialog(this.deps)
+  }
 
   beginNewTask(source: NewTaskSource): void {
     const repositoryContext = repositoryContextForNewTask(source, this.deps.repositoryContext)

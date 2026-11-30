@@ -21,6 +21,7 @@ export class ProjectPickerDialog extends BoxRenderable {
   private readonly input: InputRenderable
   private readonly projectsText: TextRenderable
   private readonly errorText: TextRenderable
+  private readonly instructions: TextRenderable
   private projects: readonly Project[] = []
   private availability = new Map<string, boolean>()
   private selectedIndex = 0
@@ -60,10 +61,11 @@ export class ProjectPickerDialog extends BoxRenderable {
       fg: "#ff5555",
     })
 
-    this.add(new TextRenderable(renderer, {
+    this.instructions = new TextRenderable(renderer, {
       id: "project-picker-instructions",
       content: "Choose a registered project, or enter a repository path to register.",
-    }))
+    })
+    this.add(this.instructions)
     this.add(this.projectsText)
     this.add(this.input)
     this.add(this.errorText)
@@ -74,13 +76,17 @@ export class ProjectPickerDialog extends BoxRenderable {
     }))
   }
 
-  open(projects: readonly Project[], availability: ReadonlyMap<string, boolean>): Promise<string | undefined> {
+  open(projects: readonly Project[], availability: ReadonlyMap<string, boolean>, registrationOnly = false): Promise<string | undefined> {
+    this.instructions.content = registrationOnly
+      ? "Enter a Git repository path to register a project."
+      : "Choose a registered project, or enter a repository path to register."
     this.projects = [...projects].sort((a, b) => a.name.localeCompare(b.name) || a.repository.localeCompare(b.repository))
     this.availability = new Map(availability)
     this.selectedIndex = 0
     this.input.value = ""
     this.errorText.content = ""
     this.renderProjects()
+    if (registrationOnly) this.projectsText.content = ""
     this.visible = true
     this.input.focus()
     return new Promise<string | undefined>((resolve) => {

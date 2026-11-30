@@ -93,7 +93,7 @@ export class TaskFormDialog extends BoxRenderable {
 
     this.add(new TextRenderable(renderer, { id: "task-form-title-label", content: "Title" }))
     this.add(this.titleInput)
-    this.add(new TextRenderable(renderer, { id: "task-form-description-label", content: "Description" }))
+    this.add(new TextRenderable(renderer, { id: "task-form-description-label", content: "Description (Markdown)" }))
     this.add(this.descriptionInput)
     this.add(this.imageField)
     this.add(new TextRenderable(renderer, { id: "task-form-harness-label", content: "Harness" }))
@@ -152,7 +152,7 @@ export class TaskFormDialog extends BoxRenderable {
 
   private submit(): void {
     const title = this.titleInput.value.trim()
-    const description = this.descriptionInput.plainText.trim()
+    const description = this.descriptionInput.plainText
     if (title.length === 0) {
       this.errorText.content = "A task title is required."
       this.setFocus("title")

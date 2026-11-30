@@ -18,7 +18,16 @@ export function formatTaskDetails(
   execution: TaskExecution | undefined,
   diff?: BranchDiffStat,
 ): string {
-  const lines: Array<string | undefined> = [
+  const { summary, metadata } = formatTaskDetailsSections(task, execution, diff)
+  return `${summary}\n${task.description}\n\n${metadata}`
+}
+
+export function formatTaskDetailsSections(
+  task: Task,
+  execution: TaskExecution | undefined,
+  diff?: BranchDiffStat,
+): { summary: string; metadata: string } {
+  const summary = [
     `ID: ${task.id}`,
     `Repository: ${task.repository}`,
     `Title: ${task.title}`,
@@ -29,8 +38,9 @@ export function formatTaskDetails(
     task.completedAt !== undefined ? `Completed: ${task.completedAt}` : undefined,
     "",
     "Description:",
-    task.description,
-    "",
+  ].filter((line) => line !== undefined).join("\n")
+
+  const lines: Array<string | undefined> = [
     "Images:",
     ...formatImages(task),
   ]
@@ -66,7 +76,7 @@ export function formatTaskDetails(
     lines.push("", "Execution:", "  (none)")
   }
 
-  return lines.filter((line): line is string => line !== undefined).join("\n")
+  return { summary, metadata: lines.filter((line) => line !== undefined).join("\n") }
 }
 
 function formatImages(task: Task): string[] {

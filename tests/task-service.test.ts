@@ -168,18 +168,28 @@ describe("TaskService", () => {
     expect(replaced.images).toEqual([])
   })
 
-  test("createTask trims input and rejects an empty title", async () => {
+  test("createTask trims the title and rejects an empty title", async () => {
     const { service } = makeService()
     const task = await service.createTask("/repo", {
       title: "  Trimmed  ",
-      description: "  desc  ",
+      description: "",
     })
     expect(task.title).toBe("Trimmed")
-    expect(task.description).toBe("desc")
 
     await expect(
       service.createTask("/repo", { title: "   ", description: "x" }),
     ).rejects.toBeInstanceOf(TaskValidationError)
+  })
+
+  test("preserves Markdown source when creating and editing a task", async () => {
+    const { service } = makeService()
+    const description = "    bun test\n\n## Steps\n"
+    const task = await service.createTask("/repo", { title: "Task", description })
+    expect(service.getTask("/repo", task.id)?.description).toBe(description)
+
+    const edited = `${description}\n- Run **all** checks\n`
+    await service.updateTask("/repo", task.id, { title: "Task", description: edited })
+    expect(service.getTask("/repo", task.id)?.description).toBe(edited)
   })
 
   test("updateTask persists edits", async () => {

@@ -26,7 +26,7 @@ Do not edit files outside your ownership:
 | Owner          | Files |
 | -------------- | ----- |
 | Domain/Application | `src/domain/*.ts`, `src/app/*.ts` |
-| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/*.ts`, `src/infrastructure/images/*.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
+| Infrastructure | `src/infrastructure/git/git-client.ts`, `src/infrastructure/herdr/herdr-client.ts`, `src/infrastructure/agents/*.ts`, `src/infrastructure/images/*.ts`, `src/infrastructure/processes/*.ts`, `src/infrastructure/persistence/json-task-repository.ts` |
 | UI             | `src/ui/*.ts`, `src/index.ts` |
 | Tests          | `tests/*.ts` |
 
@@ -459,6 +459,11 @@ attachment directory (best effort). The form preallocates the task id so images 
 before the task exists; cancelling a new task removes that directory, while cancelling an edit
 prunes files added during the edit.
 
+`TaskWorkflowService` takes an optional fourth constructor argument, `WorktreeProcessCleanup`
+(`stopOrphans(worktreePath): Promise<number[]>`). `cancel` calls it once the execution is
+`cancelled` (agent confirmed stopped); `markDone` calls it for the latest execution's worktree. Both
+swallow its errors. The board marks tasks Done through `TaskWorkflowService.markDone`.
+
 ## 5. UI contract
 
 ### 5.1 Wiring (`src/index.ts`)
@@ -514,6 +519,7 @@ export interface TaskWorkflowService {
   ): Promise<Task>
   delete(repository: string, taskId: string): Promise<void>
   cancel(repository: string, taskId: string, confirmDirtyWorktree: (path: string) => Promise<boolean>): Promise<TaskCancellationResult>
+  markDone(repository: string, taskId: string): Promise<Task>
 }
 
 export type CancellationCleanupState = "complete" | "retained" | "incomplete"

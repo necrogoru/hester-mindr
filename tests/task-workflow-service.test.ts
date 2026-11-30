@@ -23,6 +23,17 @@ class FakeImageCleanup {
   }
 }
 
+class FakeProcessCleanup {
+  readonly worktrees: string[] = []
+  error?: Error
+
+  async stopOrphans(worktreePath: string): Promise<number[]> {
+    this.worktrees.push(worktreePath)
+    if (this.error !== undefined) throw this.error
+    return []
+  }
+}
+
 function createHarness(options: { agentStopTimeoutMs?: number } = {}) {
   const repository = new InMemoryTaskRepository()
   const git = new FakeGitClient()
@@ -43,8 +54,9 @@ function createHarness(options: { agentStopTimeoutMs?: number } = {}) {
     agentStopTimeoutMs: options.agentStopTimeoutMs,
   })
   const images = new FakeImageCleanup()
-  const workflow = new TaskWorkflowService(taskService, executionService, images)
-  return { repository, git, herdr, agents, executionService, workflow, images }
+  const processes = new FakeProcessCleanup()
+  const workflow = new TaskWorkflowService(taskService, executionService, images, processes)
+  return { repository, git, herdr, agents, executionService, workflow, images, processes }
 }
 
 async function createStartedTask(h: ReturnType<typeof createHarness>, title: string) {
@@ -190,5 +202,80 @@ describe("TaskWorkflowService.cancel", () => {
     expect(h.herdr.closeWorkspaceCalls).toHaveLength(0)
     expect(h.git.hasUncommittedChangesCalls).toHaveLength(0)
     expect(h.git.removeWorktreeCalls).toHaveLength(0)
+  })
+})
+
+describe("TaskWorkflowService leftover worktree processes", () => {
+  async function finishAgent(h: ReturnType<typeof createHarness>, taskId: string) {
+    h.herdr.agentStatus = "done"
+    await h.executionService.refresh(taskId, "/repo")
+  }
+
+  test("cancel stops orphaned processes in the task worktree after the agent stops", async () => {
+    const h = createHarness()
+    const { task, execution } = await createStartedTask(h, "Cancel with a dev server")
+
+    await h.workflow.cancel("/repo", task.id, async () => false)
+
+    expect(h.processes.worktrees).toEqual([execution.worktreePath])
+  })
+
+  test("cancel leaves processes alone when the agent could not be stopped", async () => {
+    const h = createHarness({ agentStopTimeoutMs: 0 })
+    const { task } = await createStartedTask(h, "Agent still running")
+    h.herdr.interruptAgentStops = false
+
+    const result = await h.workflow.cancel("/repo", task.id, async () => true)
+
+    expect(result.cleanupState).toBe("incomplete")
+    expect(h.processes.worktrees).toEqual([])
+  })
+
+  test("cancel still succeeds when stopping processes fails", async () => {
+    const h = createHarness()
+    const { task } = await createStartedTask(h, "Reaper fails")
+    h.processes.error = new Error("ps unavailable")
+
+    const result = await h.workflow.cancel("/repo", task.id, async () => false)
+
+    expect(result.cleanupState).toBe("complete")
+    expect(result.task.status).toBe("cancelled")
+  })
+
+  test("markDone stops orphaned processes in the latest execution worktree", async () => {
+    const h = createHarness()
+    const { task, execution } = await createStartedTask(h, "Finish with a dev server")
+    await finishAgent(h, task.id)
+
+    const done = await h.workflow.markDone("/repo", task.id)
+
+    expect(done.status).toBe("done")
+    expect(h.processes.worktrees).toEqual([execution.worktreePath])
+  })
+
+  test("markDone still succeeds when stopping processes fails", async () => {
+    const h = createHarness()
+    const { task } = await createStartedTask(h, "Reaper fails on done")
+    await finishAgent(h, task.id)
+    h.processes.error = new Error("ps unavailable")
+
+    expect((await h.workflow.markDone("/repo", task.id)).status).toBe("done")
+  })
+
+  test("markDone of a never-started task does not look for processes", async () => {
+    const h = createHarness()
+    const task = await h.workflow.create("/repo", { title: "Done by hand", description: "" })
+
+    await h.workflow.markDone("/repo", task.id)
+
+    expect(h.processes.worktrees).toEqual([])
+  })
+
+  test("markDone does not stop processes when the task is still active", async () => {
+    const h = createHarness()
+    const { task } = await createStartedTask(h, "Still active")
+
+    await expect(h.workflow.markDone("/repo", task.id)).rejects.toThrow("active execution")
+    expect(h.processes.worktrees).toEqual([])
   })
 })

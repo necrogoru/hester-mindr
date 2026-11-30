@@ -235,7 +235,6 @@ export class TaskService {
 
 function validateInput(input: TaskInput): TaskInput {
   const title = input.title.trim()
-  const description = input.description.trim()
   const harness = input.harness
   if (title.length === 0) {
     throw new TaskValidationError("A task title is required.")
@@ -243,5 +242,5 @@ function validateInput(input: TaskInput): TaskInput {
   if (harness !== undefined && !isAgentKind(harness)) {
     throw new TaskValidationError(`Unknown harness "${harness}".`)
   }
-  return { title, description, harness }
+  return { title, description: input.description, harness }
 }

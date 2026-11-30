@@ -22,6 +22,18 @@ describe("McpTaskService", () => {
     expect((await b.list()).map((task) => task.title)).toEqual(["Other"])
   })
 
+  test("preserves Markdown source when updating only a task title", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hester-mcp-")); dirs.push(dir)
+    const store = new JsonTaskRepository(dir)
+    const service = new McpTaskService(store, "/a")
+    const description = "    bun test\n\n## Steps\n"
+    const task = await service.create({ title: "Task", description })
+    expect((await service.get(task.id)).description).toBe(description)
+
+    await service.updatePartial(task.id, { title: "Renamed" })
+    expect((await service.get(task.id)).description).toBe(description)
+  })
+
   test("completes active tasks without ending their execution", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hester-mcp-")); dirs.push(dir)
     const store = new JsonTaskRepository(dir)
