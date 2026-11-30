@@ -4,6 +4,8 @@
 
 A Herdr plugin: a global, keyboard-first terminal dashboard for tasks across local Git projects.
 
+https://github.com/user-attachments/assets/7021347f-8bee-428e-8d23-ad9563d6938d
+
 Every task execution runs in its own Git worktree and Herdr workspace, with the chosen harness in a
 `harness` tab and a plain terminal in a `term` tab. New Task only saves the task as Pending; press
 `s` to create its worktree and start the harness. The dashboard groups tasks by repository and shows
